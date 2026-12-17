@@ -1,0 +1,14 @@
+# datos de cada máquina (no van al repo)
+cola.txt
+hechos.txt
+resultados.csv
+bench.csv
+REPORTE.md
+lab.log
+estado.json
+.tarea
+.lock
+.bench.json
+respuestas/
+logs/
+__pycache__/

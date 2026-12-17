@@ -1,0 +1,22 @@
+# Cola del laboratorio. Una línea por modelo:
+#   repo_de_huggingface | archivo_o_patrón | flags_extra_para_llama (opcional)
+# Lo más fácil es agregar desde el panel (http://IP-DE-LA-DELL:8090). Ahí también puedes verificar el repo.
+# Lo ya probado queda en hechos.txt. Si el archivo ya está en ~/models no se vuelve a descargar.
+# Archivos de hasta 3.3 GB van completos a la GPU; los más grandes se reparten GPU + RAM (24 GB).
+
+# --- caben en la GPU (4 GB) ---
+unsloth/Qwen3.5-4B-GGUF | Qwen3.5-4B-Q4_K_M.gguf |
+unsloth/Qwen3.5-2B-GGUF | Qwen3.5-2B-Q4_K_M.gguf |
+prism-ml/Ternary-Bonsai-2-9B-gguf | Ternary-Bonsai-2-9B-Q2_0.gguf |
+LiquidAI/LFM3-1.7B-GGUF | LFM3-1.7B-Q4_K_M.gguf |
+LiquidAI/LFM3-VL-2B-GGUF | LFM3-VL-2B-Q4_K_M.gguf |
+unsloth/gemma-4-E2B-it-qat-GGUF | gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf |
+bartowski/granite-4.2-3b-GGUF | granite-4.2-3b-Q4_K_M.gguf |
+Nanbeige/Nanbeige4.3-3B-GGUF | Nanbeige4.3-3B-Q4_K_M.gguf |
+
+# --- usan GPU + RAM (más lentos, para tareas de fondo) ---
+unsloth/gemma-4-E4B-it-qat-GGUF | gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf |
+unsloth/Qwen3.5-9B-GGUF | *Q4_K_M*.gguf |
+ggml-org/gpt-oss-20b-GGUF | *mxfp4*.gguf |
+unsloth/gemma-4-26B-A4B-it-GGUF | *UD-Q4_K_XL*.gguf |
+bartowski/Qwen_Qwen3.6-35B-A3B-GGUF | *IQ4_XS*.gguf |

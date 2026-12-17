@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Panel web del laboratorio de modelos. Sin dependencias (solo Python estándar).
+
+Corre en la Dell como servicio (lab-panel) en el puerto 8090:
+    http://192.168.50.175:8090
+Muestra qué se está probando, hardware, ranking, cola, candidatos y log, y permite
+agregar/quitar/repetir modelos, arrancar o detener la corrida y copiar un resumen.
+"""
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LAB = os.path.expanduser("~/lab")
+MODELS = os.path.expanduser("~/models")
+COLA = os.path.join(LAB, "cola.txt")
+HECHOS = os.path.join(LAB, "hechos.txt")
+BENCH = os.path.join(LAB, "bench.csv")
+LOG = os.path.join(LAB, "lab.log")
+ESTADO = os.path.join(LAB, "estado.json")
+TAREA = os.path.join(LAB, ".tarea")
+RESP = os.path.join(LAB, "respuestas")
+UNIDAD_SERVICIO = os.environ.get("PANEL_UNIDAD", "/etc/systemd/system/llama-server.service")
+PUERTO = int(os.environ.get("PANEL_PUERTO", "8090"))
+
+sys.path.insert(0, LAB)
+import descubrir  # noqa: E402
+import reporte    # noqa: E402
+
+RE_REPO = re.compile(r"^(local|[\w.\-]+/[\w.\-]+)$")
+RE_ARCHIVO = re.compile(r"^[\w.\-/*]+$")
+RE_EXTRA = re.compile(r"^[\w\-=.,:+ ]{0,200}$")
+
+
+# ---------------- utilidades ----------------
+
+def sh(*cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except Exception as e:
+        return 1, "", str(e)
+
+
+def leer(ruta, defecto=""):
+    try:
+        with open(ruta) as f:
+            return f.read()
+    except OSError:
+        return defecto
+
+
+def activo(unidad):
+    return sh("systemctl", "is-active", unidad)[1] in ("active", "activating", "reloading")
+
+
+def items_cola():
+    items = []
+    for linea in leer(COLA).splitlines():
+        s = linea.strip()
+        if not s or s.startswith("#"):
+            continue
+        partes = [p.strip() for p in s.split("|")] + ["", ""]
+        if partes[0]:
+            items.append({"repo": partes[0], "archivo": partes[1], "extra": partes[2]})
+    return items
+
+
+def hechos():
+    return {l.strip() for l in leer(HECHOS).splitlines() if l.strip()}
+
+
+def bench_modelos():
+    return {l.split(",")[1].lower() for l in leer(BENCH).splitlines()[1:] if "," in l}
+
+
+def ggufs_locales():
+    salida = []
+    if not os.path.isdir(MODELS):
+        return salida
+    for raiz, dirs, archivos in os.walk(MODELS):
+        if raiz.count(os.sep) - MODELS.count(os.sep) >= 2:
+            dirs[:] = []
+        for a in archivos:
+            if a.endswith(".gguf") and not re.search(r"mmproj|MTP|mtp-|-0000[2-9]-of-", a):
+                ruta = os.path.join(raiz, a)
+                salida.append({"rel": os.path.relpath(ruta, MODELS), "nombre": a,
+                               "gb": round(os.path.getsize(ruta) / 1024 ** 3, 2)})
+    return sorted(salida, key=lambda x: x["rel"])
+
+
+def es_actual(archivo, e):
+    m = (e or {}).get("modelo") or ""
+    if not (e or {}).get("corriendo") or not m:
+        return False
+    b = os.path.basename(archivo)
+    return archivo == m or b == m or fnmatch.fnmatch(m, b)
+
+
+def pendientes(e=None):
+    h = hechos()
+    cola = items_cola()
+    pend = [dict(it, origen="cola") for it in cola if f"{it['repo']}|{it['archivo']}" not in h]
+    patrones = [os.path.basename(it["archivo"]).lower() for it in cola]
+    probados = bench_modelos()
+    for g in ggufs_locales():
+        n = g["nombre"].lower()
+        if n in probados or any(n == pt or fnmatch.fnmatch(n, pt) for pt in patrones):
+            continue
+        if f"local|{g['rel']}" in h:
+            continue
+        pend.append({"repo": "local", "archivo": g["rel"], "extra": "", "origen": "carpeta"})
+    for p in pend:
+        p["actual"] = es_actual(p["archivo"], e)
+    return pend
+
+
+def modelo_servicio():
+    m = re.search(r"-m\s+(\S+\.gguf)", leer(UNIDAD_SERVICIO))
+    return os.path.basename(m.group(1)) if m else "?"
+
+
+def gpu():
+    c, out, _ = sh("nvidia-smi", "--query-gpu=name,memory.used,memory.total,temperature.gpu,utilization.gpu",
+                   "--format=csv,noheader,nounits")
+    if c != 0 or not out:
+        return None
+    p = [x.strip() for x in out.splitlines()[0].split(",")]
+    try:
+        return {"nombre": p[0], "usada": int(p[1]), "total": int(p[2]), "temp": int(p[3]), "uso": int(p[4])}
+    except (ValueError, IndexError):
+        return None
+
+
+def ram():
+    info = {}
+    for l in leer("/proc/meminfo").splitlines():
+        k, _, v = l.partition(":")
+        info[k] = int(v.split()[0]) if v.split() else 0
+    total = info.get("MemTotal", 0) // 1024
+    libre = info.get("MemAvailable", 0) // 1024
+    return {"total": total, "usada": total - libre}
+
+
+def estado():
+    e = {}
+    try:
+        e = json.loads(leer(ESTADO, "{}") or "{}")
+    except ValueError:
+        pass
+    corriendo = activo("lab-modelos")
+    e["corriendo"] = corriendo
+    e["tarea"] = leer(TAREA).strip() if corriendo else ""
+    prox = sh("systemctl", "show", "lab-modelos.timer", "-p", "NextElapseUSecRealtime", "--value")[1]
+    du = shutil.disk_usage(MODELS if os.path.isdir(MODELS) else os.path.expanduser("~"))
+    return {
+        "ahora": int(time.time()),
+        "lab": e,
+        "timer": {"activo": activo("lab-modelos.timer"), "proxima": prox},
+        "servicio": {"activo": activo("llama-server"), "modelo": modelo_servicio()},
+        "gpu": gpu(),
+        "ram": ram(),
+        "disco": {"libre_gb": round(du.free / 1024 ** 3, 1), "total_gb": round(du.total / 1024 ** 3, 1)},
+        "pendientes": pendientes(e),
+        "hechos": len(hechos()),
+        "locales": ggufs_locales(),
+        "ranking": reporte.datos(),
+        "log": leer(LOG).splitlines()[-40:],
+    }
+
+
+# ---------------- acciones ----------------
+
+def agregar(d):
+    repo, archivo, extra = (d.get("repo") or "").strip(), (d.get("archivo") or "").strip(), (d.get("extra") or "").strip()
+    if not RE_REPO.match(repo):
+        return 400, {"error": "repo inválido (formato autor/nombre)"}
+    if not RE_ARCHIVO.match(archivo) or ".." in archivo:
+        return 400, {"error": "archivo inválido"}
+    if not RE_EXTRA.match(extra):
+        return 400, {"error": "flags extra inválidos"}
+    linea = f"{repo} | {archivo} | {extra}".rstrip()
+    with open(COLA, "a") as f:
+        f.write(f"\n# panel {time.strftime('%F %R')}\n{linea}\n")
+    clave = f"{repo}|{archivo}"
+    if clave in hechos():   # si ya se había probado, que se vuelva a probar
+        quitar_de_hechos(lambda l: l == clave)
+    return 200, {"ok": True, "linea": linea}
+
+
+def quitar_de_hechos(cond):
+    lineas = [l for l in leer(HECHOS).splitlines() if l.strip()]
+    nuevas = [l for l in lineas if not cond(l.strip())]
+    with open(HECHOS, "w") as f:
+        f.write("\n".join(nuevas) + ("\n" if nuevas else ""))
+    return len(lineas) - len(nuevas)
+
+
+def quitar(d):
+    repo, archivo = (d.get("repo") or "").strip(), (d.get("archivo") or "").strip()
+    if not repo or not archivo:
+        return 400, {"error": "falta repo o archivo"}
+    with open(HECHOS, "a") as f:            # marcarlo como hecho = el lab lo salta (aunque esté corriendo)
+        f.write(f"{repo}|{archivo}\n")
+    if repo != "local":                     # y sacarlo de la cola
+        nuevas = []
+        for l in leer(COLA).splitlines():
+            p = [x.strip() for x in l.split("|")]
+            if not l.strip().startswith("#") and len(p) >= 2 and p[0] == repo and p[1] == archivo:
+                continue
+            nuevas.append(l)
+        with open(COLA, "w") as f:
+            f.write("\n".join(nuevas) + "\n")
+    return 200, {"ok": True}
+
+
+def repetir(d):
+    modelo = os.path.basename((d.get("modelo") or "").strip())
+    if not modelo.endswith(".gguf"):
+        return 400, {"error": "modelo inválido"}
+    n = quitar_de_hechos(lambda l: "|" in l and (
+        os.path.basename(l.split("|", 1)[1]) == modelo or fnmatch.fnmatch(modelo, os.path.basename(l.split("|", 1)[1]))))
+    en_cola = any(os.path.basename(it["archivo"]) == modelo or fnmatch.fnmatch(modelo, os.path.basename(it["archivo"]))
+                  for it in items_cola())
+    if not en_cola:
+        loc = next((g for g in ggufs_locales() if g["nombre"] == modelo), None)
+        if not loc:
+            return 404, {"error": "el archivo ya no está en ~/models"}
+        with open(COLA, "a") as f:
+            f.write(f"local | {loc['rel']} |\n")
+        quitar_de_hechos(lambda l: l == f"local|{loc['rel']}")
+    return 200, {"ok": True, "desmarcados": n}
+
+
+def borrar_modelo(d):
+    nombre = os.path.basename((d.get("modelo") or "").strip())
+    if not nombre.endswith(".gguf"):
+        return 400, {"error": "nombre inválido"}
+    if nombre == modelo_servicio():
+        return 400, {"error": "es el modelo del servicio, no se borra"}
+    st = estado_lab_rapido()
+    if st.get("corriendo") and st.get("modelo") == nombre:
+        return 400, {"error": "se está probando ahorita"}
+    loc = next((g for g in ggufs_locales() if g["nombre"] == nombre), None)
+    if not loc:
+        return 404, {"error": "no existe en ~/models"}
+    os.remove(os.path.join(MODELS, loc["rel"]))
+    return 200, {"ok": True, "liberado_gb": loc["gb"]}
+
+
+def estado_lab_rapido():
+    try:
+        e = json.loads(leer(ESTADO, "{}") or "{}")
+    except ValueError:
+        e = {}
+    e["corriendo"] = activo("lab-modelos")
+    return e
+
+
+def correr(_):
+    c, out, err = sh("sudo", "-n", "systemctl", "start", "--no-block", "lab-modelos")
+    return (200, {"ok": True}) if c == 0 else (500, {"error": err or out or "no se pudo arrancar"})
+
+
+def detener(_):
+    c1, _, e1 = sh("sudo", "-n", "systemctl", "stop", "lab-modelos", timeout=60)
+    c2, _, e2 = sh("sudo", "-n", "systemctl", "start", "llama-server", timeout=60)
+    if c1 or c2:
+        return 500, {"error": (e1 + " " + e2).strip()}
+    return 200, {"ok": True}
+
+
+def respuesta(q):
+    modelo = os.path.basename(q.get("modelo", [""])[0]).replace(".gguf", "")
+    modo = q.get("modo", ["no-think"])[0]
+    tarea = os.path.basename(q.get("tarea", [""])[0])
+    if not re.match(r"^[\w\-]+$", modo) or not re.match(r"^[\w]+$", tarea):
+        return 400, {"error": "parámetros inválidos"}
+    ruta = os.path.join(RESP, f"{modelo}_{modo}", f"{tarea}.txt")
+    if not os.path.realpath(ruta).startswith(os.path.realpath(RESP)):
+        return 400, {"error": "ruta inválida"}
+    return 200, {"texto": leer(ruta, "(sin respuesta guardada)")}
+
+
+# ---------------- servidor ----------------
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def enviar(self, codigo, cuerpo, tipo="application/json; charset=utf-8"):
+        datos = cuerpo if isinstance(cuerpo, bytes) else (
+            cuerpo.encode() if isinstance(cuerpo, str) else json.dumps(cuerpo, ensure_ascii=False).encode())
+        self.send_response(codigo)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(datos)))
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            if u.path == "/":
+                return self.enviar(200, PAGINA, "text/html; charset=utf-8")
+            if u.path == "/favicon.ico":
+                return self.enviar(200, ICONO, "image/svg+xml")
+            if u.path == "/api/estado":
+                return self.enviar(200, estado())
+            if u.path == "/api/resumen":
+                return self.enviar(200, {"texto": reporte.resumen()})
+            if u.path == "/api/respuesta":
+                return self.enviar(*respuesta(q))
+            if u.path == "/api/candidatos":
+                return self.enviar(200, {"candidatos": descubrir.lista_candidatos(maximo=12)})
+            if u.path == "/api/verificar":
+                repo, arch = q.get("repo", [""])[0], q.get("archivo", ["*.gguf"])[0] or "*.gguf"
+                if not RE_REPO.match(repo) or repo == "local":
+                    return self.enviar(400, {"error": "repo inválido"})
+                return self.enviar(200, descubrir.verificar(repo, arch))
+            return self.enviar(404, {"error": "no existe"})
+        except Exception as e:
+            return self.enviar(500, {"error": str(e)})
+
+    def do_POST(self):
+        acciones = {"/api/cola/agregar": agregar, "/api/cola/quitar": quitar, "/api/repetir": repetir,
+                    "/api/borrar": borrar_modelo, "/api/correr": correr, "/api/detener": detener}
+        fn = acciones.get(urllib.parse.urlparse(self.path).path)
+        if not fn:
+            return self.enviar(404, {"error": "no existe"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            d = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            return self.enviar(*fn(d))
+        except Exception as e:
+            return self.enviar(500, {"error": str(e)})
+
+
+ICONO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🧪</text></svg>'
+
+PAGINA = r"""<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lab de modelos · Dell</title><link rel="icon" href="/favicon.ico">
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--txt:#e6e8ee;--mut:#8b93a7;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+header h1{font-size:16px;margin:0;font-weight:600}.sp{flex:1}
+.pill{padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600}
+.pill.on{background:#12361d;color:var(--ok)}.pill.off{background:#262b36;color:var(--mut)}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:14px;padding:14px 18px;max-width:1500px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 10px;font-weight:600}
+.wide{grid-column:1/-1}
+.big{font-size:18px;font-weight:600;word-break:break-all}.mut{color:var(--mut)}.sm{font-size:12px}
+.bar{height:8px;background:#0b0d11;border-radius:4px;overflow:hidden;margin:4px 0 8px}.bar>i{display:block;height:100%;background:var(--acc)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{background:#21262d;color:var(--txt);border:1px solid #30363d;border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}
+button:hover{border-color:var(--acc)}button.p{background:#1f6feb;border-color:#1f6feb}button.d{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+input{background:#0b0d11;border:1px solid #30363d;color:var(--txt);border-radius:6px;padding:6px 8px;font:inherit;min-width:0}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 7px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{color:var(--mut);font-weight:500}td.n{text-align:right;font-variant-numeric:tabular-nums}
+.tw{overflow-x:auto}.c{cursor:pointer;text-align:center}.c:hover{background:#21262d}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:340px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-word;margin:0}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px}
+.list>div{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);align-items:center}
+.list>div:last-child{border:0}.tag{font-size:11px;padding:1px 6px;border-radius:4px;background:#262b36;color:var(--mut)}
+#modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+#modal .card{max-width:900px;width:100%;max-height:85vh;display:flex;flex-direction:column}#modal pre{max-height:none;flex:1}
+@media(max-width:640px){header{flex-wrap:wrap;gap:8px}header h1{font-size:15px}.hide-m{display:none}main{padding:10px}}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f6feb;padding:8px 14px;border-radius:6px;display:none;z-index:20}
+</style></head><body>
+<header><h1>🧪 Lab de modelos · Dell GTX 1050</h1><span id="pill" class="pill off">…</span><span class="sp"></span>
+<button onclick="copiarResumen()">📋 Copiar resumen<span class="hide-m"> para Claude</span></button></header>
+<main>
+ <section class="card"><h2>Ahora</h2><div id="ahora">cargando…</div></section>
+ <section class="card"><h2>Hardware</h2><div id="hw"></div></section>
+ <section class="card wide"><h2>Ranking</h2><div class="tw" id="ranking"></div></section>
+ <section class="card"><h2>Cola (pendientes)</h2><div id="cola" class="list"></div>
+  <h2 style="margin-top:14px">Agregar modelo</h2>
+  <div class="row"><input id="fRepo" placeholder="autor/repo-GGUF" style="flex:2">
+  <input id="fArch" placeholder="*Q4_K_M*.gguf" style="flex:2"></div>
+  <div class="row" style="margin-top:6px"><input id="fExtra" placeholder="flags extra (opcional)" style="flex:1">
+  <button onclick="verificar()">Verificar</button><button class="p" onclick="agregar()">Agregar</button></div>
+  <div id="verif" class="sm" style="margin-top:8px"></div></section>
+ <section class="card"><h2>Buscar candidatos en Hugging Face</h2>
+  <div class="row"><button class="p" id="bBuscar" onclick="buscar()">🔎 Buscar ahora</button>
+  <span class="mut sm">Recientes, densos ≤ 6 GB y MoE ≤ 20 GB, sin repetir lo probado</span></div>
+  <div id="cands" class="list" style="margin-top:8px"></div></section>
+ <section class="card wide"><h2>Log</h2><pre id="log"></pre></section>
+</main>
+<div id="modal" onclick="if(event.target===this)this.style.display='none'"><div class="card">
+ <div class="row"><h2 id="mTit" style="margin:0">Respuesta</h2><span class="sp"></span><button onclick="modal.style.display='none'">Cerrar</button></div>
+ <pre id="mTxt" style="margin-top:10px"></pre></div></div>
+<div id="toast"></div>
+<script>
+const T=["extraer_json","contar_log","log_script","php_fix","clasificar","sql","tool_call"];
+const TC={extraer_json:"json",contar_log:"contar",log_script:"script",php_fix:"php",clasificar:"clasif",sql:"sql",tool_call:"agente"};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dur=s=>{s=Math.max(0,s|0);const h=s/3600|0,m=(s%3600)/60|0,x=s%60;return (h?h+"h ":"")+(h||m?m+"m ":"")+x+"s"};
+function toast(t,ms=2200){const e=$("toast");e.textContent=t;e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",ms)}
+async function api(url,body){const r=await fetch(url,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const j=await r.json().catch(()=>({error:"respuesta inválida"}));if(!r.ok)throw new Error(j.error||r.status);return j}
+function barra(u,t){const p=t?Math.min(100,100*u/t):0;const col=p>92?"var(--bad)":p>80?"var(--warn)":"var(--acc)";return `<div class="bar"><i style="width:${p}%;background:${col}"></i></div>`}
+let ULT=null;
+async function refrescar(){
+ let d;try{d=await api("/api/estado")}catch(e){$("ahora").innerHTML=`<span class="bad">Sin conexión con el panel: ${esc(e.message)}</span>`;return}
+ ULT=d;const L=d.lab||{};
+ $("pill").className="pill "+(L.corriendo?"on":"off");$("pill").textContent=L.corriendo?"● Probando":"○ Detenido";
+ let h="";
+ if(L.corriendo){
+  const tar=(L.tarea||"").split(" ");
+  h+=`<div class="mut sm">Modelo ${L.idx||"?"} de ${L.total||"?"}</div>${barra((L.idx||1)-1+(L.fase==="pruebas"&&tar[0]?(+tar[0].split("/")[0]-1)/7:0),L.total||1)}
+   <div class="big">${esc(L.modelo||"…")}</div>
+   <div class="kv" style="margin-top:8px"><span class="mut">Fase</span><span>${esc(L.fase||"")}</span>
+   ${L.fase==="pruebas"&&L.tarea?`<span class="mut">Tarea</span><span>${esc(tar[1]||"")} (${esc(tar[0]||"")})</span>`:""}
+   <span class="mut">En este modelo</span><span>${L.inicio_modelo?dur(d.ahora-L.inicio_modelo):"-"}</span>
+   <span class="mut">Corrida total</span><span>${L.inicio_corrida?dur(d.ahora-L.inicio_corrida):"-"}</span></div>
+   <div class="row" style="margin-top:12px"><button class="d" onclick="accion('/api/detener','¿Detener la corrida y regresar el servicio?')">■ Detener</button></div>`;
+ }else{
+  h+=`<div class="big">${d.pendientes.length?d.pendientes.length+" pendiente(s) en cola":"Nada pendiente"}</div>
+   <div class="kv" style="margin-top:8px"><span class="mut">Probados</span><span>${d.hechos}</span>
+   <span class="mut">Próxima corrida</span><span>${d.timer.activo?esc(d.timer.proxima||"?"):"timer desactivado"}</span></div>
+   <div class="row" style="margin-top:12px"><button class="p" onclick="accion('/api/correr')">▶ Correr ahora</button></div>`;
+ }
+ $("ahora").innerHTML=h;
+ const g=d.gpu,r=d.ram;
+ $("hw").innerHTML=`${g?`<div class="row"><b>${esc(g.nombre)}</b><span class="sp"></span><span class="${g.temp>80?"bad":g.temp>70?"warn":"mut"}">${g.temp}°C</span><span class="mut">uso ${g.uso}%</span></div>
+  <div class="sm mut">VRAM ${g.usada} / ${g.total} MiB</div>${barra(g.usada,g.total)}`:`<div class="bad">GPU sin datos (¿driver?)</div>`}
+  <div class="sm mut">RAM ${(r.usada/1024).toFixed(1)} / ${(r.total/1024).toFixed(1)} GB</div>${barra(r.usada,r.total)}
+  <div class="sm mut">Disco libre ${d.disco.libre_gb} de ${d.disco.total_gb} GB</div>${barra(d.disco.total_gb-d.disco.libre_gb,d.disco.total_gb)}
+  <div class="kv sm" style="margin-top:6px"><span class="mut">Servicio :8080</span><span class="${d.servicio.activo?"ok":"warn"}">${d.servicio.activo?"activo":"detenido"} · ${esc(d.servicio.modelo)}</span></div>`;
+ const R=d.ranking||[];
+ $("ranking").innerHTML=R.length?`<table><tr><th>#</th><th>Modelo</th><th>Puntaje</th><th>Gen t/s</th><th>Prompt t/s</th><th>GB</th><th>Modo</th><th>VRAM</th><th>RAM MiB</th>${T.map(t=>`<th>${TC[t]}</th>`).join("")}<th>Tiempo</th><th></th></tr>`+
+  R.map((m,i)=>{const nm=m.modelo.replace(".gguf","");const serv=m.modelo===d.servicio.modelo;
+   const cel=T.map(t=>{const x=(m.tareas||{})[t];if(!x)return `<td class="c mut">·</td>`;
+    const p=x.p;const s=p===null?"—":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%";
+    return `<td class="c" title="${esc(x.detalle)}" onclick="verResp('${esc(m.modelo)}','${esc(m.modo)}','${t}')">${s}</td>`}).join("");
+   return `<tr><td>${i+1}</td><td>${esc(nm)} ${serv?'<span class="tag">servicio</span>':""}</td>
+    <td class="n"><b class="${m.fallo_carga?"bad":m.prom>=80?"ok":m.prom>=60?"warn":"bad"}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>
+    <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td>${esc(m.modo_hw)}</td>
+    <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td>${cel}<td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
+    <td><button onclick="repetir('${esc(m.modelo)}')" title="Volver a probar">↻</button>
+    ${serv?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
+   <div class="mut sm" style="margin-top:6px">Clic en una celda para ver la respuesta del modelo. Pasa el mouse para ver el detalle.</div>`
+  :`<span class="mut">Todavía no hay resultados.</span>`;
+ const P=d.pendientes;
+ $("cola").innerHTML=P.length?P.map(p=>`<div><span><span class="tag">${p.origen==="carpeta"?"carpeta":"cola"}</span> ${esc(p.repo==="local"?"":p.repo+" · ")}<b>${esc(p.archivo)}</b>${p.extra?` <span class="mut sm">${esc(p.extra)}</span>`:""}</span>
+  ${p.actual?'<span class="pill on">probando</span>':`<button class="d" onclick='quitar(${JSON.stringify({repo:p.repo,archivo:p.archivo}).replace(/'/g,"&#39;")})'>Quitar</button>`}</div>`).join(""):`<span class="mut">Vacía. Agrega abajo, busca candidatos o deja un .gguf en ~/models.</span>`;
+ const lg=$("log");const abajo=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;lg.textContent=d.log.join("\n");if(abajo)lg.scrollTop=lg.scrollHeight;
+}
+async function accion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,5000)}}
+async function quitar(it){if(!confirm("¿Quitar "+it.archivo+" de la cola?"))return;try{await api("/api/cola/quitar",it);toast("Quitado");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
+async function repetir(m){if(!confirm("¿Volver a probar "+m+" en la próxima corrida?"))return;try{await api("/api/repetir",{modelo:m});toast("Agregado a la cola");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
+async function borrar(m){if(!confirm("¿Borrar el archivo "+m+" del disco? Sus resultados se quedan."))return;try{const j=await api("/api/borrar",{modelo:m});toast("Borrado, liberados "+j.liberado_gb+" GB");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
+async function agregar(repo,arch,extra){repo=repo||$("fRepo").value.trim();arch=arch||$("fArch").value.trim();extra=extra??$("fExtra").value.trim();
+ if(!repo||!arch){toast("Falta repo o archivo");return}try{await api("/api/cola/agregar",{repo,archivo:arch,extra});toast("Agregado: "+arch);$("verif").innerHTML="";refrescar()}catch(e){toast("Error: "+e.message,5000)}}
+async function verificar(){const repo=$("fRepo").value.trim(),arch=$("fArch").value.trim()||"*.gguf";if(!repo)return toast("Escribe el repo");
+ $("verif").innerHTML='<span class="mut">Consultando Hugging Face…</span>';
+ try{const v=await api("/api/verificar?repo="+encodeURIComponent(repo)+"&archivo="+encodeURIComponent(arch));
+  const lst=(v.coinciden.length?v.coinciden:v.todos);
+  $("verif").innerHTML=`${v.moe?'<span class="tag">MoE</span> ':""}${v.coinciden.length?`<span class="ok">${v.coinciden.length} archivo(s) coinciden</span>`:`<span class="warn">Ningún archivo coincide con "${esc(arch)}". Estos hay:</span>`}
+   ${v.sugerido?`<div class="mut">Sugerido: ${esc(v.sugerido.archivo)} (${v.sugerido.gb} GB)</div>`:""}
+   <div class="list">${lst.map(f=>`<div><span>${esc(f.archivo)} <span class="mut">${f.gb} GB${f.gb>3.3?" · GPU+RAM":""}</span></span><button onclick="$('fArch').value='${esc(f.archivo)}'">Usar</button></div>`).join("")}</div>`}
+ catch(e){$("verif").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+async function buscar(){const b=$("bBuscar");b.disabled=true;$("cands").innerHTML='<span class="mut">Buscando en Hugging Face (puede tardar ~30 s)…</span>';
+ try{const j=await api("/api/candidatos");const C=j.candidatos;
+  $("cands").innerHTML=C.length?C.map(c=>`<div><span><b>${esc(c.repo)}</b><br><span class="mut sm">${esc(c.archivo)} · ${c.gb} GB · ${c.moe?"MoE":"denso"}${c.gb>3.3?" · GPU+RAM":""} · ${c.descargas} descargas · ${esc(c.creado)}</span></span>
+   <button class="p" onclick='agregar(${JSON.stringify(c.repo)},${JSON.stringify(c.archivo)},"");this.disabled=true;this.textContent="✓"'>Agregar</button></div>`).join(""):'<span class="mut">Nada nuevo que no se haya probado.</span>'}
+ catch(e){$("cands").innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
+async function verResp(m,modo,t){$("mTit").textContent=m.replace(".gguf","")+" · "+t;$("mTxt").textContent="cargando…";$("modal").style.display="flex";
+ try{const j=await api("/api/respuesta?modelo="+encodeURIComponent(m)+"&modo="+encodeURIComponent(modo)+"&tarea="+t);
+  const x=(ULT.ranking.find(r=>r.modelo===m)||{tareas:{}}).tareas[t];$("mTxt").textContent=(x?"Resultado: "+x.detalle+"\n\n":"")+j.texto}catch(e){$("mTxt").textContent=e.message}}
+async function copiarResumen(){try{const j=await api("/api/resumen");const t=j.texto;
+ if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(t)}else{const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();document.execCommand("copy");a.remove()}
+ toast("Resumen copiado. Pégalo en el chat.")}catch(e){$("mTit").textContent="Resumen (cópialo)";$("mTxt").textContent=e.message;$("modal").style.display="flex"}}
+refrescar();setInterval(refrescar,4000);
+</script></body></html>"""
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer(("0.0.0.0", PUERTO), Handler)
+    print(f"Panel en http://0.0.0.0:{PUERTO}")
+    srv.serve_forever()

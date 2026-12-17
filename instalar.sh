@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Instala el laboratorio: sudoers limitado, timer nocturno y el panel web (puerto 8090).
+# Uso:  sudo ~/lab/instalar.sh
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Córrelo con sudo: sudo $0"; exit 1; }
+U="${SUDO_USER:?Córrelo con sudo desde tu usuario, no como root directo}"
+H="$(getent passwd "$U" | cut -d: -f6)"
+SC=/usr/bin/systemctl
+
+# 1. El usuario puede controlar SOLO estos servicios sin contraseña (lo usan lab.sh y el panel)
+cat > /etc/sudoers.d/llama-server <<EOF
+$U ALL=(root) NOPASSWD: $SC start llama-server, $SC stop llama-server, $SC restart llama-server, $SC start --no-block lab-modelos, $SC stop lab-modelos
+EOF
+chmod 440 /etc/sudoers.d/llama-server
+visudo -cf /etc/sudoers.d/llama-server
+
+# 2. Corrida del laboratorio + timer (02:40 cada noche; si estaba apagada, corre al prender)
+cat > /etc/systemd/system/lab-modelos.service <<EOF
+[Unit]
+Description=Laboratorio de modelos (cola de pruebas)
+After=network-online.target llama-server.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$U
+WorkingDirectory=$H/lab
+ExecStart=$H/lab/lab.sh
+TimeoutStartSec=infinity
+KillMode=control-group
+ExecStopPost=+$SC start llama-server
+EOF
+
+cat > /etc/systemd/system/lab-modelos.timer <<EOF
+[Unit]
+Description=Corre la cola del laboratorio de modelos cada noche
+
+[Timer]
+OnCalendar=*-*-* 02:40
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target
+EOF
+
+# 3. Panel web
+cat > /etc/systemd/system/lab-panel.service <<EOF
+[Unit]
+Description=Panel web del laboratorio de modelos (puerto 8090)
+After=network-online.target
+
+[Service]
+User=$U
+WorkingDirectory=$H/lab
+ExecStart=/usr/bin/python3 $H/lab/panel.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+[ -f "$H/lab/cola.txt" ] || sudo -u "$U" cp "$H/lab/cola.ejemplo.txt" "$H/lab/cola.txt"
+chmod +x "$H/lab/"*.sh "$H/lab/"*.py
+systemctl daemon-reload
+systemctl enable --now lab-modelos.timer
+systemctl enable lab-panel
+systemctl restart lab-panel
+if command -v ufw >/dev/null && grep -q "Status: active" <<< "$(ufw status)"; then
+  ufw allow 8090/tcp >/dev/null && echo "ufw: puerto 8090 abierto"
+fi
+sleep 2
+IP="$(hostname -I | awk '{print $1}')"
+echo
+echo "Listo."
+echo "  Panel:            http://$IP:8090   (estado: $(systemctl is-active lab-panel))"
+echo "  Próxima corrida:  $(systemctl show lab-modelos.timer -p NextElapseUSecRealtime --value)"
+echo "  Correr ya:        desde el panel, botón 'Correr ahora'"
