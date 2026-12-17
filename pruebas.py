@@ -604,16 +604,40 @@ def t_php_slug():
     codigo = sacar_codigo(resp, "php").replace("<?php", "").replace("?>", "")
     casos = [("Hola Mundo", "hola-mundo"), ("¡Año Nuevo 2027!", "ano-nuevo-2027"),
              ("  Café   con  Leche  ", "cafe-con-leche"), ("C++ & PHP", "c-php"), ("Ñandú pingüino", "nandu-pinguino")]
-    prueba = "\n$ok=0;\n" + "".join(
-        f"try {{ if (slug({json.dumps(a, ensure_ascii=False)}) === {json.dumps(b)}) $ok++; }} catch (\\Throwable $e) {{}}\n"
-        for a, b in casos) + "echo $ok;\n"
+    ok, det = probar_slug(codigo, casos)
+    return ok / len(casos), seg, tok, det
+
+
+def probar_slug(codigo, casos):
+    """Corre slug() con cada caso y regresa (aciertos, detalle). El detalle dice POR QUÉ falló
+    (error de PHP o qué regresó), para distinguir un fallo del modelo de un problema del entorno."""
+    prueba = "\n$__ok=0;\n" + "".join(
+        f"try {{ $__r = slug({json.dumps(a, ensure_ascii=False)}); if ($__r === {json.dumps(b)}) $__ok++; "
+        f"else echo \"\\n#R{i}\\t\", var_export($__r, true), \"\\n\"; }} "
+        f"catch (\\Throwable $__e) {{ echo \"\\n#E{i}\\t\", get_class($__e), ': ', $__e->getMessage(), \"\\n\"; }}\n"
+        for i, (a, b) in enumerate(casos)) + "echo \"\\n#OK\\t$__ok\\n\";\n"
     tmp = tempfile.mkdtemp(prefix="php_")
     with open(os.path.join(tmp, "t.php"), "w") as f:
         f.write("<?php\n" + codigo + prueba)
-    out = correr(["php", "t.php"], tmp)
+    try:
+        r = subprocess.run(["php", "-d", "display_errors=stderr", "t.php"], cwd=tmp, capture_output=True,
+                           text=True, timeout=20)
+        out, err = r.stdout, r.stderr
+    except Exception as e:
+        out, err = "", str(e)
     shutil.rmtree(tmp, ignore_errors=True)
-    ok = int(out.strip().splitlines()[-1]) if out.strip()[-1:].isdigit() else 0
-    return ok / len(casos), seg, tok, f"{ok}/{len(casos)} casos"
+    m = re.search(r"#OK\t(\d+)", out)
+    ok = int(m.group(1)) if m else 0
+    if not m:   # no llegó al final: error de sintaxis o fatal
+        linea = next((l for l in err.splitlines() if "error" in l.lower()), err.strip()[:120] or "no corrió")
+        return 0, f"0/{len(casos)} casos · PHP: {linea.strip()[:110]}"
+    fallas = re.findall(r"#([RE])(\d+)\t(.*)", out)
+    if not fallas:
+        return ok, f"{ok}/{len(casos)} casos"
+    tipo, i, info = fallas[0]
+    entrada = casos[int(i)][0]
+    que = f"error {info[:80]}" if tipo == "E" else f"dio {info[:40]} (esperaba {casos[int(i)][1]!r})"
+    return ok, f"{ok}/{len(casos)} casos · {entrada!r}: {que}"
 
 
 def t_python_agrupar():
