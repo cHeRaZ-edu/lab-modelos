@@ -234,8 +234,9 @@ def t_sql():
         (8, "Saltillo", "2026-12-31", 700.0, "pendiente"),
     ]
     prompt = (
-        "Tabla requisiciones(id INTEGER, sucursal TEXT, fecha TEXT con formato 'YYYY-MM-DD', "
-        "total REAL, estado TEXT). Escribe UNA consulta SQL que regrese sucursal y la suma de "
+        "Hay una tabla que se llama exactamente `requisiciones`, con las columnas: id INTEGER, "
+        "sucursal TEXT, fecha TEXT con formato 'YYYY-MM-DD', total REAL, estado TEXT. "
+        "Escribe UNA consulta SQL que regrese sucursal y la suma de "
         "total (como total_aprobado) solo de requisiciones con estado 'aprobada' de diciembre "
         "de 2026, ordenada de mayor a menor total_aprobado. Usa SQL estándar, sin funciones "
         "de fecha. Devuelve SOLO la consulta en un bloque ```sql."
