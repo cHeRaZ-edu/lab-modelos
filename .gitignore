@@ -16,3 +16,10 @@ __pycache__/
 equipo.conf
 equipo.json
 otros/
+cola_gen.txt
+hechos_gen.txt
+gen_resultados.csv
+gen_salidas/
+gen.log
+estado_gen.json
+.tarea_gen

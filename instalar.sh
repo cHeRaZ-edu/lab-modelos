@@ -10,13 +10,30 @@ SC=/usr/bin/systemctl
 eval "$(sudo -u "$U" -H env LAB="$H/lab" python3 "$H/lab/equipo.py" --env)"
 
 # 1. El usuario puede controlar SOLO estos servicios sin contraseña (lo usan lab.sh y el panel)
-REGLA="$SC start --no-block lab-modelos, $SC stop lab-modelos"
+REGLA="$SC start --no-block lab-modelos, $SC stop lab-modelos, $SC start --no-block lab-generativos, $SC stop lab-generativos"
 [ -n "$SERVICIO" ] && REGLA="$SC start $SERVICIO, $SC stop $SERVICIO, $SC restart $SERVICIO, $REGLA"
 cat > /etc/sudoers.d/llama-server <<EOF
 $U ALL=(root) NOPASSWD: $REGLA
 EOF
 chmod 440 /etc/sudoers.d/llama-server
 visudo -cf /etc/sudoers.d/llama-server
+
+# 1b. Corrida de Generativos (imagen y voz): solo a mano desde el panel
+cat > /etc/systemd/system/lab-generativos.service <<EOF
+[Unit]
+Description=Laboratorio de modelos generativos (imagen y voz)
+After=network-online.target${SERVICIO:+ $SERVICIO.service}
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$U
+WorkingDirectory=$H/lab
+ExecStart=$H/lab/generativos.sh
+TimeoutStartSec=infinity
+KillMode=control-group
+ExecStopPost=$H/lab/servicio.sh iniciar
+EOF
 
 # 2. Corrida del laboratorio + timer (02:40 cada noche; si estaba apagada, corre al prender)
 cat > /etc/systemd/system/lab-modelos.service <<EOF

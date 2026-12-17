@@ -32,6 +32,27 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
+## Generativos (imagen y voz a texto)
+
+Pestaña **Generativos** del panel. Usa [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) para
+imágenes y [whisper.cpp](https://github.com/ggml-org/whisper.cpp) para voz a texto: los dos son ggml como llama.cpp
+(GGUF, CUDA, sin PyTorch), así que funcionan también en la GTX 1050.
+
+1. Compilar una vez por máquina: `bash ~/lab/compilar_generativos.sh` (10–30 min).
+2. `sudo ~/lab/instalar.sh` otra vez (agrega el servicio `lab-generativos` y su permiso).
+3. En el panel → Generativos → **▶ Correr generativos**.
+
+| Tipo | Prueba | Calificación |
+|---|---|---|
+| Imagen | 4 prompts verificables (3 manzanas rojas en plato azul, letrero "LAB 2026", gato negro con paraguas amarillo, coche rojo a la izquierda y bici verde a la derecha), semilla 42, misma resolución (`GEN_RES`, 512) | un modelo de visión (Qwen3.5-4B + mmproj, si está en `~/models`) contesta preguntas neutras sin ver el prompt; se compara con lo pedido. Imagen de un solo color = falló |
+| Voz a texto | 5 audios en `audios/` (español normal, rápido, con ruido, e inglés), voz sintética con texto exacto | 100 − % de palabras equivocadas (WER); velocidad en "x tiempo real" |
+
+- Catálogo de modelos: `python3 gen_modelos.py --lista` (Z-Image Turbo, FLUX.2 klein 4B, SDXL Turbo, Whisper).
+  La primera cola se arma según la VRAM de la máquina; se agrega o quita desde el panel.
+- Los modelos van en `~/models-gen` (aparte de `~/models`, para que el lab de texto no los tome).
+- Comparte el candado con el lab de texto: nunca corren los dos a la vez.
+- Los parámetros de `sd-cli` se adaptan solos a la versión compilada (p. ej. `--diffusion-fa` → `--flash-attn on`).
+
 ## Varias máquinas (perfil por equipo)
 
 El lab se adapta solo a cada máquina: `equipo.py` detecta GPU, VRAM, CPU, RAM, CUDA y la versión de llama.cpp, y
@@ -59,6 +80,9 @@ reanudar el servicio de inferencia** de esa máquina (systemd en la Dell, Docker
 | `reporte.py` | Genera `REPORTE.md` y el resumen corto |
 | `fichas.py` | Linaje, propósito y tipo de cada modelo desde Hugging Face (`fichas.json`) |
 | `panel.py` | Panel web (solo Python estándar) |
+| `generativos.sh`, `gen_modelos.py`, `gen_pruebas.py`, `gen_reporte.py` | Lab de generativos: orquestador, catálogo, pruebas y resumen |
+| `compilar_generativos.sh` | Compila stable-diffusion.cpp y whisper.cpp para la GPU de la máquina |
+| `audios/` | Audios de prueba de voz a texto (`generar.py` los rehace con espeak-ng) |
 | `equipo.py` | Perfil de la máquina: detección de hardware + `equipo.conf` |
 | `servicio.sh` | Para/reanuda el servicio de inferencia de la máquina (systemd, Docker…) |
 | `equipo.ejemplo.conf` | Plantilla de `equipo.conf` con ejemplos para la Dell y el gigaserver |

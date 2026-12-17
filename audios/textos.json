@@ -1,0 +1,22 @@
+{
+ "es_servidor": {
+  "idioma": "es",
+  "texto": "El servidor de la tienda se reinicia todos los lunes por la noche."
+ },
+ "es_reporte": {
+  "idioma": "es",
+  "texto": "Por favor envíame el reporte de ventas antes del viernes."
+ },
+ "es_rapido": {
+  "idioma": "es",
+  "texto": "La cacería empieza en el bosque cuando el monstruo baja del volcán."
+ },
+ "es_ruido": {
+  "idioma": "es",
+  "texto": "Necesitamos revisar la base de datos porque el sistema está muy lento."
+ },
+ "en_backup": {
+  "idioma": "en",
+  "texto": "Please restart the database server after the backup finishes."
+ }
+}
