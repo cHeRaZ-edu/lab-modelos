@@ -32,23 +32,29 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
-## Generativos (imagen y voz a texto)
+## Generativos (imagen, video, voz y sonido)
 
 Pestaña **Generativos** del panel. Usa [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) para
-imágenes y [whisper.cpp](https://github.com/ggml-org/whisper.cpp) para voz a texto: los dos son ggml como llama.cpp
-(GGUF, CUDA, sin PyTorch), así que funcionan también en la GTX 1050.
+imágenes y video, [whisper.cpp](https://github.com/ggml-org/whisper.cpp) para voz a texto y
+[audio.cpp](https://github.com/0xShug0/audio.cpp) para texto a voz, efectos de sonido y otros modelos de voz a texto.
+Los tres son ggml como llama.cpp (GGUF, CUDA, sin PyTorch), así que funcionan también en la GTX 1050.
 
-1. Compilar una vez por máquina: `bash ~/lab/compilar_generativos.sh` (10–30 min).
+1. Compilar una vez por máquina: `bash ~/lab/compilar_generativos.sh` (10–40 min; `... audio` compila solo audio.cpp).
 2. `sudo ~/lab/instalar.sh` otra vez (agrega el servicio `lab-generativos` y su permiso).
 3. En el panel → Generativos → **▶ Correr generativos**.
 
 | Tipo | Prueba | Calificación |
 |---|---|---|
 | Imagen | 4 prompts verificables (3 manzanas rojas en plato azul, letrero "LAB 2026", gato negro con paraguas amarillo, coche rojo a la izquierda y bici verde a la derecha), semilla 42, misma resolución (`GEN_RES`, 512) | un modelo de visión (Qwen3.5-4B + mmproj, si está en `~/models`) contesta preguntas neutras sin ver el prompt; se compara con lo pedido. Imagen de un solo color = falló |
+| Video | "gato negro caminando sobre una mesa de madera", 17 cuadros a 512x320 | el mismo juez revisa el cuadro de en medio + se exige movimiento entre el primer y el último cuadro. En el panel se ve como GIF |
 | Voz a texto | 5 audios en `audios/` (español normal, rápido, con ruido, e inglés), voz sintética con texto exacto | 100 − % de palabras equivocadas (WER); velocidad en "x tiempo real" |
+| Texto a voz | dice los 4 textos en español de `audios/` | el mejor Whisper descargado los transcribe de regreso: 100 − % de palabras que no entendió. Los WAV se escuchan en el panel |
+| Efectos | espada contra escudo, pasos en grava, explosión lejana (4 s, semilla 42) | sin calificación automática: se escuchan en el panel |
 
-- Catálogo de modelos: `python3 gen_modelos.py --lista` (Z-Image Turbo, FLUX.2 klein 4B, SDXL Turbo, Whisper).
-  La primera cola se arma según la VRAM de la máquina; se agrega o quita desde el panel.
+- Catálogo de modelos: `python3 gen_modelos.py --lista` (Z-Image Turbo, FLUX.2/FLUX.3 klein, Qwen-Image 2.1 Turbo,
+  ERNIE-Image Turbo, SDXL Turbo, Wan 2.2 5B, Whisper, Qwen3-ASR, Parakeet, Kokoro, Supertonic 3, Qwen3-TTS,
+  Stable Audio SFX). La primera cola se arma según la VRAM de la máquina; se agrega o quita desde el panel.
+  Para meter los nuevos a una cola que ya existe: `python3 gen_modelos.py --nuevos 6 >> cola_gen.txt`.
 - Los modelos van en `~/models-gen` (aparte de `~/models`, para que el lab de texto no los tome).
 - Comparte el candado con el lab de texto: nunca corren los dos a la vez.
 - Los parámetros de `sd-cli` se adaptan solos a la versión compilada (p. ej. `--diffusion-fa` → `--flash-attn on`).

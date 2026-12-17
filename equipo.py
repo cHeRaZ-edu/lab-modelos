@@ -51,6 +51,7 @@ DEFECTOS = {
     "GEN_MODELS": "~/models-gen",       # modelos de imagen/voz (aparte de ~/models para que el lab de texto no los tome)
     "SD_BIN": "~/sd.cpp/build/bin",     # stable-diffusion.cpp
     "WHISPER_BIN": "~/whisper.cpp/build/bin",
+    "AUDIOCPP_BIN": "~/audio.cpp/build/linux-cuda-release/bin",   # audio.cpp (texto a voz, efectos, más ASR)
     "GEN_RES": "512",                   # resolución de las imágenes de prueba (igual en todas las máquinas para comparar)
     "GEN_JUEZ_MODELO": "",              # modelo de visión que califica las imágenes (vacío = Qwen3.5-4B si está)
     "GEN_JUEZ_MMPROJ": "",
@@ -215,7 +216,7 @@ def cargar(detectar_version=True):
             cfg[k], origen[k] = auto[k], "auto"
         else:
             cfg[k], origen[k] = v, "defecto"
-    for k in ("MODELS", "BIN", "HF", "PY", "GEN_MODELS", "SD_BIN", "WHISPER_BIN", "GEN_JUEZ_MODELO", "GEN_JUEZ_MMPROJ"):
+    for k in ("MODELS", "BIN", "HF", "PY", "GEN_MODELS", "SD_BIN", "WHISPER_BIN", "AUDIOCPP_BIN", "GEN_JUEZ_MODELO", "GEN_JUEZ_MMPROJ"):
         cfg[k] = os.path.expanduser(cfg[k])
     s = cfg["SERVICIO"]
     if not cfg["SERVICIO_PARAR"] and s:

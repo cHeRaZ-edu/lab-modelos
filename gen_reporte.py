@@ -11,9 +11,10 @@ LAB = os.environ.get("LAB") or os.path.expanduser("~/lab")
 CSV = os.path.join(LAB, "gen_resultados.csv")
 sys.path.insert(0, AQUI)
 from gen_modelos import CATALOGO  # noqa: E402
-from gen_pruebas import PROMPTS  # noqa: E402
 
-TIPO_TXT = {"imagen": "imagen", "voz-a-texto": "voz a texto"}
+TIPO_TXT = {"imagen": "imagen", "video": "video", "voz-a-texto": "voz a texto", "texto-a-voz": "texto a voz",
+            "efectos": "efectos de sonido"}
+ORDEN = ["imagen", "video", "texto-a-voz", "voz-a-texto", "efectos"]
 
 
 def datos():
@@ -47,23 +48,28 @@ def datos():
         vr = [int(x["vram"]) for x in m["pruebas"].values() if str(x["vram"]).isdigit()]
         m["vram_max"] = max(vr) if vr else None
         salida.append(m)
-    salida.sort(key=lambda m: (m["tipo"] != "imagen", -(m["puntaje"] or -1), m["seg_prom"] or 0))
+    salida.sort(key=lambda m: (ORDEN.index(m["tipo"]) if m["tipo"] in ORDEN else 9, -(m["puntaje"] or -1),
+                               m["seg_prom"] or 0))
     return salida
+
+
+def velocidad(m):
+    if m["tipo"] in ("imagen", "video"):
+        return f"{m['seg_prom']:.0f} s/{m['tipo']}" if m["seg_prom"] is not None else "?"
+    return f"{m['rt_prom']}x tiempo real" if m["rt_prom"] else "?"
 
 
 def resumen(equipo=""):
     ds = datos()
     if not ds:
         return ""
-    lin = [f"Generativos {equipo} ({time.strftime('%F %R')}). Imagen: puntaje = lo que el juez de visión confirmó "
-           f"de cada prompt. Voz a texto: puntaje = 100 - % de palabras equivocadas."]
+    lin = [f"Generativos {equipo} ({time.strftime('%F %R')}). Imagen y video: puntaje = lo que el juez de visión "
+           f"confirmó de cada prompt (video: también que se mueva). Voz a texto: 100 - % de palabras equivocadas. "
+           f"Texto a voz: 100 - % de palabras que Whisper no entendió. Efectos: para escuchar."]
     for m in ds:
-        if m["tipo"] == "imagen":
-            vel = f"{m['seg_prom']:.0f} s/imagen" if m["seg_prom"] is not None else "?"
-        else:
-            vel = f"{m['rt_prom']}x tiempo real" if m["rt_prom"] else "?"
-        pend = f" ({m['pendientes']} sin calificar)" if m["pendientes"] else ""
-        punt = "—" if m["puntaje"] is None else f"{m['puntaje']:.0f}%"
+        vel = velocidad(m)
+        pend = f" ({m['pendientes']} sin calificar)" if m["pendientes"] and m["tipo"] != "efectos" else ""
+        punt = ("para escuchar" if m["tipo"] == "efectos" else "—") if m["puntaje"] is None else f"{m['puntaje']:.0f}%"
         lin.append(f"- {m['nombre']} [{TIPO_TXT.get(m['tipo'], m['tipo'])}] | {punt}{pend} | {vel} | "
                    f"VRAM pico {m['vram_max'] or 'NA'} MiB | {m['config']}")
         fallas = [f"{k}: {v['detalle'][:80]}" for k, v in m["pruebas"].items()

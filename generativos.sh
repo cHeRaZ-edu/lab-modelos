@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Laboratorio de GENERATIVOS: imagen (stable-diffusion.cpp) y voz a texto (whisper.cpp).
+# Laboratorio de GENERATIVOS: imagen y video (stable-diffusion.cpp), voz a texto (whisper.cpp / audio.cpp),
+# texto a voz y efectos de sonido (audio.cpp).
 # Por cada receta de cola_gen.txt: descarga -> apaga el servicio de inferencia -> genera -> anota tiempos/VRAM.
 # Al final levanta un modelo de visión como juez, califica las imágenes y regresa el servicio.
 # Comparte el candado con lab.sh: nunca corren los dos a la vez (pelearían por la GPU).
 set -uo pipefail
 LAB="$HOME/lab"
 eval "$(LAB="$LAB" python3 "$LAB/equipo.py" --env)" || { echo "equipo.py falló"; exit 1; }
-export LAB EQUIPO SD_BIN WHISPER_BIN GEN_RES GEN_MODELS
+export LAB EQUIPO SD_BIN WHISPER_BIN AUDIOCPP_BIN GEN_RES GEN_MODELS
 COLA="$LAB/cola_gen.txt"
 HECHOS="$LAB/hechos_gen.txt"
 LOG="$LAB/gen.log"
@@ -87,7 +88,7 @@ done
 
 # ---- juez: un modelo de visión califica las imágenes pendientes ----
 python3 "$LAB/gen_pruebas.py" --revisar-planas 2>&1 | tee -a "$LOG"
-if [ -f "$LAB/gen_resultados.csv" ] && grep -q ',imagen,.*,pendiente de juez' "$LAB/gen_resultados.csv"; then
+if [ -f "$LAB/gen_resultados.csv" ] && grep -qE ',(imagen|video),.*,pendiente de juez' "$LAB/gen_resultados.csv"; then
   JUEZ="${GEN_JUEZ_MODELO:-$(find "$MODELS" -maxdepth 2 -name 'Qwen3.5-4B-Q4_K_M.gguf' 2>/dev/null | head -1)}"
   MMP="${GEN_JUEZ_MMPROJ:-$(find "$MODELS/mmproj" -path '*Qwen3.5-4B*' -name '*mmproj*.gguf' 2>/dev/null | sort | head -1)}"
   if [ -n "$JUEZ" ] && [ -f "$JUEZ" ] && [ -n "$MMP" ] && [ -f "$MMP" ]; then

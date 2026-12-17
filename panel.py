@@ -423,8 +423,11 @@ def gen_estado():
     hechos = set(leer(HECHOS_GEN).split())
     cat = gen_modelos.CATALOGO
     cola = [dict(cat.get(i, {}), id=i, archivos=None) for i in ids_cola_gen() if i not in hechos]
+    import glob
     herr = {"sd": any(os.path.exists(os.path.join(CFG["SD_BIN"], n)) for n in ("sd-cli", "sd")),
-            "whisper": os.path.exists(os.path.join(CFG["WHISPER_BIN"], "whisper-cli"))}
+            "whisper": os.path.exists(os.path.join(CFG["WHISPER_BIN"], "whisper-cli")),
+            "audio": os.path.exists(os.path.join(CFG.get("AUDIOCPP_BIN", ""), "audiocpp_cli"))
+            or bool(glob.glob(os.path.expanduser("~/audio.cpp/build/*/bin/audiocpp_cli")))}
     try:
         textos = json.loads(leer(os.path.join(AUDIOS, "textos.json"), "{}"))
     except ValueError:
@@ -433,7 +436,8 @@ def gen_estado():
         "estado": e, "cola": cola, "hechos": sorted(hechos),
         "catalogo": [dict(v, id=k, archivos=None) for k, v in cat.items()],
         "resultados": gen_reporte.datos(), "herramientas": herr, "juez": juez_gen(), "res": CFG.get("GEN_RES"),
-        "prompts": {k: v["prompt"] for k, v in gen_pruebas.PROMPTS.items()}, "audios": textos,
+        "prompts": {k: v["prompt"] for k, v in gen_pruebas.TODOS_PROMPTS.items()}, "audios": textos,
+        "sfx": gen_pruebas.SFX_PROMPTS,
         "log": "\n".join(leer(os.path.join(LAB, "gen.log")).splitlines()[-40:]),
     }
 
@@ -480,12 +484,13 @@ def gen_detener(_):
 
 
 def gen_archivo(q):
-    """Sirve una imagen o transcripción de gen_salidas (solo .png/.txt, sin salir de la carpeta)."""
+    """Sirve una imagen, video (gif), audio o transcripción de gen_salidas (sin salir de la carpeta)."""
     ruta = q.get("ruta", [""])[0]
     real = os.path.realpath(os.path.join(SALIDAS_GEN, ruta))
     if not real.startswith(os.path.realpath(SALIDAS_GEN) + os.sep) or not os.path.isfile(real):
         return 404, b"no existe", "text/plain"
-    tipo = {".png": "image/png", ".txt": "text/plain; charset=utf-8"}.get(os.path.splitext(real)[1].lower())
+    tipo = {".png": "image/png", ".gif": "image/gif", ".wav": "audio/wav",
+            ".txt": "text/plain; charset=utf-8"}.get(os.path.splitext(real)[1].lower())
     if not tipo:
         return 400, b"tipo no permitido", "text/plain"
     with open(real, "rb") as f:
@@ -661,7 +666,7 @@ audio{height:32px;width:220px}
   <div id="gNota" class="sm mut" style="margin-top:6px"></div></section>
  <section class="card wide"><h2>Resultados</h2><div class="tw" id="gRes"></div></section>
  <section class="card wide"><div class="row"><h2 style="margin:0">Galería</h2><span class="mut sm">Misma semilla y resolución en todos: la diferencia es el modelo. Clic en una imagen para ver qué dijo el juez.</span></div><div id="gGal" style="margin-top:10px"></div></section>
- <section class="card wide"><h2>Voz a texto</h2><div id="gVoz"></div></section>
+ <section class="card wide"><h2>Voz y sonido</h2><div id="gVoz"></div></section>
  <section class="card wide"><h2>Log</h2><pre id="gLog"></pre></section>
 </main>
 <div id="modal" onclick="if(event.target===this)this.style.display='none'"><div class="card">
@@ -822,7 +827,9 @@ async function verResp(m,modo,t){$("mTit").textContent=m.replace(".gguf","")+" �
 let GEN=null,TAB="texto";
 function tab(t){TAB=t;$("mTexto").style.display=t==="texto"?"":"none";$("mGen").style.display=t==="gen"?"":"none";
  $("tabTexto").classList.toggle("sel",t==="texto");$("tabGen").classList.toggle("sel",t==="gen");history.replaceState(null,"","#"+t);if(t==="gen")refrescarGen()}
-const TIPO={"imagen":"imagen","voz-a-texto":"voz a texto"};
+const TIPO={"imagen":"imagen","video":"video","voz-a-texto":"voz a texto","texto-a-voz":"texto a voz","efectos":"efectos"};
+const TAGC=t=>t==="imagen"||t==="video"?"imagen":"audio";
+function velGen(m){return m.tipo==="imagen"||m.tipo==="video"?(m.seg_prom!=null?m.seg_prom+" s/"+m.tipo:"?"):(m.rt_prom?m.rt_prom+"x tiempo real":"?")}
 function pctTxt(p){return p==null?"<span class='mut'>pendiente</span>":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%"}
 async function refrescarGen(){
  let d;try{d=await api("/api/gen/estado")}catch(e){$("gAhora").innerHTML=`<span class="bad">${esc(e.message)}</span>`;return}
@@ -835,11 +842,11 @@ async function refrescarGen(){
    <div class="row" style="margin-top:12px"><button class="d" onclick="genAccion('/api/gen/detener','¿Detener y regresar el servicio?')">■ Detener</button></div>`
   :`<div class="big">${d.cola.length?d.cola.length+" pendiente(s)":"Nada pendiente"}</div>
    <div class="row" style="margin-top:12px"><button class="p" onclick="genAccion('/api/gen/correr')">▶ Correr generativos</button></div>`)+
-  `<div class="kv sm" style="margin-top:12px"><span class="mut">Programas</span><span>${falta.length?`<span class="warn">falta compilar ${esc(falta.join(" y "))}: <code>bash ~/lab/compilar_generativos.sh</code></span>`:'<span class="ok">sd.cpp y whisper.cpp listos</span>'}</span>
+  `<div class="kv sm" style="margin-top:12px"><span class="mut">Programas</span><span>${falta.length?`<span class="warn">falta compilar ${esc(falta.join(" y "))}: <code>bash ~/lab/compilar_generativos.sh</code></span>`:'<span class="ok">sd.cpp y whisper.cpp listos</span>'}${H.audio?' · <span class="ok">audio.cpp listo</span>':' · <span class="warn">audio.cpp sin compilar (texto a voz y efectos): <code>bash ~/lab/compilar_generativos.sh audio</code></span>'}</span>
    <span class="mut">Juez</span><span>${d.juez?esc(d.juez):'<span class="warn">sin juez: las imágenes quedan sin calificar</span>'}</span>
    <span class="mut">Imágenes</span><span>${esc(d.res)}×${esc(d.res)}, semilla 42</span></div>
    <div class="mut sm" style="margin-top:8px">Comparte la GPU con el lab de texto: nunca corren los dos a la vez.</div>`;
- $("gCola").innerHTML=d.cola.length?d.cola.map(c=>`<div class="item"><span><span class="tag t-${c.tipo==="imagen"?"imagen":"audio"}">${esc(TIPO[c.tipo]||c.tipo)}</span> <b>${esc(c.nombre)}</b>
+ $("gCola").innerHTML=d.cola.length?d.cola.map(c=>`<div class="item"><span><span class="tag t-${TAGC(c.tipo)}">${esc(TIPO[c.tipo]||c.tipo)}</span> <b>${esc(c.nombre)}</b>
    <span class="mut sm">· ${esc(c.gb)} GB</span></span><button class="d" onclick="genQuitar('${esc(c.id)}')">Quitar</button></div>`).join("")
   :'<span class="mut">Vacía</span>';
  const enCola=new Set(d.cola.map(c=>c.id)),sel=$("gSel"),prev=sel.value;
@@ -848,11 +855,11 @@ async function refrescarGen(){
  const R=d.resultados||[];
  $("gRes").innerHTML=R.length?`<table><tr><th>Modelo</th><th>Tipo</th><th>Puntaje</th><th>Velocidad</th><th>VRAM pico</th><th>Configuración</th><th></th></tr>`+
   R.map(m=>`<tr><td><b>${esc(m.nombre)}</b> <span class="mut sm">${esc(m.de)}</span></td><td>${esc(TIPO[m.tipo]||m.tipo)}</td>
-   <td class="n"><b class="${m.puntaje==null?"mut":colorP(m.puntaje)}">${m.puntaje==null?"—":Math.round(m.puntaje)+"%"}</b>${m.pendientes?` <span class="mut sm">(${m.pendientes} sin juez)</span>`:""}</td>
-   <td class="n">${m.tipo==="imagen"?(m.seg_prom!=null?m.seg_prom+" s/imagen":"?"):(m.rt_prom?m.rt_prom+"x tiempo real":"?")}</td>
+   <td class="n"><b class="${m.puntaje==null?"mut":colorP(m.puntaje)}">${m.puntaje==null?(m.tipo==="efectos"?"🎧":"—"):Math.round(m.puntaje)+"%"}</b>${m.pendientes&&m.tipo!=="efectos"?` <span class="mut sm">(${m.pendientes} sin juez)</span>`:""}</td>
+   <td class="n">${velGen(m)}</td>
    <td class="n">${m.vram_max!=null?m.vram_max+" MiB":"NA"}</td><td class="sm">${esc(m.config)}</td>
    <td><button onclick="genRepetir('${esc(m.id)}')" title="Volver a probar">↻</button></td></tr>`).join("")+`</table>
-   <div class="mut sm" style="margin-top:6px">Imagen: el juez de visión revisa si cada imagen tiene lo que pidió el prompt (sin ver el prompt). Voz a texto: 100% menos el porcentaje de palabras equivocadas. El tiempo incluye cargar el modelo.</div>`
+   <div class="mut sm" style="margin-top:6px">Imagen y video: el juez de visión revisa si tiene lo que pidió el prompt (sin ver el prompt); al video además se le exige que se mueva. Voz a texto: 100% menos el porcentaje de palabras equivocadas. Texto a voz: Whisper escucha la voz generada y se cuenta cuántas palabras entendió. Efectos: para escuchar. El tiempo incluye cargar el modelo.</div>`
   :'<span class="mut">Todavía no hay resultados.</span>';
  const I=R.filter(m=>m.tipo==="imagen"),P=d.prompts||{};
  $("gGal").innerHTML=I.length?I.map(m=>`<div><b>${esc(m.nombre)}</b> <span class="mut sm">${m.puntaje==null?"":Math.round(m.puntaje)+"% · "}${esc(m.config)}</span>
@@ -860,21 +867,35 @@ async function refrescarGen(){
    return x.archivo?`<figure class="th" onclick="verImg('${esc(m.id)}','${esc(k)}')"><img loading="lazy" src="/api/gen/archivo?ruta=${encodeURIComponent(x.archivo)}&v=${encodeURIComponent(m.fecha)}"><figcaption>${esc(k)} · ${pctTxt(x.p)} · ${Math.round(x.seg)}s</figcaption></figure>`
    :`<figure class="th" onclick="verImg('${esc(m.id)}','${esc(k)}')"><div class="vacia">❌ ${esc(x.detalle)}</div><figcaption>${esc(k)}</figcaption></figure>`}).join("")}</div></div>`).join("")
   :'<span class="mut">Sin imágenes todavía.</span>';
+ const VI=R.filter(m=>m.tipo==="video");
+ if(VI.length)$("gGal").innerHTML+=`<h3 style="margin:16px 0 6px">Video</h3>`+VI.map(m=>`<div><b>${esc(m.nombre)}</b> <span class="mut sm">${m.puntaje==null?"":Math.round(m.puntaje)+"% · "}${esc(m.config)}</span>
+  <div class="gal">${Object.entries(m.pruebas).map(([k,x])=>x.archivo?`<figure class="th" onclick="verImg('${esc(m.id)}','${esc(k)}')"><img loading="lazy" src="/api/gen/archivo?ruta=${encodeURIComponent(m.id+"/"+k+".gif")}&v=${encodeURIComponent(m.fecha)}" onerror="this.onerror=null;this.src='/api/gen/archivo?ruta=${encodeURIComponent(x.archivo)}'"><figcaption>${esc(k)} · ${pctTxt(x.p)} · ${Math.round(x.seg)}s</figcaption></figure>`
+   :`<figure class="th" onclick="verImg('${esc(m.id)}','${esc(k)}')"><div class="vacia">❌ ${esc(x.detalle)}</div><figcaption>${esc(k)}</figcaption></figure>`).join("")}</div></div>`).join("");
  const V=R.filter(m=>m.tipo==="voz-a-texto"),A=d.audios||{};
  $("gVoz").innerHTML=`<div class="mut sm">Audios de prueba (voz sintética con texto exacto conocido):</div>
   <div class="gal">${Object.entries(A).map(([k,a])=>`<div class="sm" style="width:240px"><b>${esc(k)}</b> <span class="mut">(${esc(a.idioma)})</span><br><audio controls preload="none" src="/api/gen/audio?id=${encodeURIComponent(k)}"></audio><div class="mut">«${esc(a.texto)}»</div></div>`).join("")}</div>`+
   (V.length?`<div class="tw"><table><tr><th>Modelo</th>${Object.keys(A).map(k=>`<th>${esc(k)}</th>`).join("")}<th>Velocidad</th></tr>`+
    V.map(m=>`<tr><td><b>${esc(m.nombre)}</b></td>${Object.keys(A).map(k=>{const x=m.pruebas[k];return x?`<td class="c" style="cursor:pointer" title="${esc(x.detalle)}" onclick="verTxt('${esc(m.id)}','${esc(k)}')"><span class="${x.p==null?"mut":colorP(x.p*100)}">${pctTxt(x.p)}</span></td>`:"<td class='mut'>·</td>"}).join("")}
-    <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div><div class="mut sm" style="margin-top:6px">Clic en una celda para ver la transcripción contra el texto real.</div>`:"");
+    <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div><div class="mut sm" style="margin-top:6px">Clic en una celda para ver la transcripción contra el texto real.</div>`:"")+tablaTTS(R)+tablaSFX(R,d.sfx||{});
  $("gLog").textContent=d.log||"";
 }
+function wavGen(x,ancho){return x&&x.archivo?`<audio controls preload="none"${ancho?` style="width:${ancho}px"`:""} src="/api/gen/archivo?ruta=${encodeURIComponent(x.archivo)}"></audio>`:""}
+function tablaTTS(R){const T=R.filter(m=>m.tipo==="texto-a-voz");if(!T.length)return "";
+ const ks=[...new Set(T.flatMap(m=>Object.keys(m.pruebas)))];
+ return `<h3 style="margin:16px 0 6px">Texto a voz</h3><div class="mut sm">Dicen los mismos textos en español; Whisper los escucha de regreso. El porcentaje es cuánto entendió.</div>
+  <div class="tw"><table><tr><th>Modelo</th>${ks.map(k=>`<th>${esc(k)}</th>`).join("")}<th>Velocidad</th></tr>`+
+  T.map(m=>`<tr><td><b>${esc(m.nombre)}</b><div class="mut sm">${esc(m.config)}</div></td>${ks.map(k=>{const x=m.pruebas[k];return x?`<td title="${esc(x.detalle)}"><span class="${x.p==null?"mut":colorP(x.p*100)}">${pctTxt(x.p)}</span><br>${wavGen(x,150)}</td>`:"<td class='mut'>·</td>"}).join("")}
+   <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div>`}
+function tablaSFX(R,S){const T=R.filter(m=>m.tipo==="efectos");if(!T.length)return "";
+ return `<h3 style="margin:16px 0 6px">Efectos de sonido</h3>`+T.map(m=>`<div><b>${esc(m.nombre)}</b> <span class="mut sm">${esc(m.config)}</span><div class="gal">${Object.entries(m.pruebas).map(([k,x])=>`<div class="sm" style="width:240px"><b>${esc(k)}</b><br>${x.archivo?wavGen(x):`<span class="bad">${esc(x.detalle)}</span>`}<div class="mut">«${esc(S[k]||"")}» · ${Math.round(x.seg)}s</div></div>`).join("")}</div></div>`).join("")}
 function genNota(){const c=(GEN&&GEN.catalogo||[]).find(x=>x.id===$("gSel").value);$("gNota").textContent=c?`${c.de} · ${c.nota} · VRAM mínima sugerida ${c.vram_min} GB`:""}
 async function genAccion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescarGen,800);setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,6000)}}
 async function genAgregar(){const id=$("gSel").value;if(!id)return;try{await api("/api/gen/cola/agregar",{id});refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
 async function genQuitar(id){try{await api("/api/gen/cola/quitar",{id});refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
 async function genRepetir(id){if(!confirm("¿Volver a probar este modelo en la próxima corrida?"))return;try{await api("/api/gen/repetir",{id});toast("En cola");refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
 function verImg(id,k){const m=GEN.resultados.find(x=>x.id===id),x=m.pruebas[k];$("mTit").textContent=m.nombre+" · "+k+" · "+(x.p==null?"pendiente":Math.round(x.p*100)+"%");
- $("mTxt").innerHTML=(x.archivo?`<img src="/api/gen/archivo?ruta=${encodeURIComponent(x.archivo)}&v=${encodeURIComponent(m.fecha)}" style="max-width:100%;max-height:60vh;display:block;margin:auto;border-radius:6px">`:"")+
+ const src=m.tipo==="video"?m.id+"/"+k+".gif":x.archivo;
+ $("mTxt").innerHTML=(x.archivo?`<img src="/api/gen/archivo?ruta=${encodeURIComponent(src)}&v=${encodeURIComponent(m.fecha)}" style="max-width:100%;max-height:60vh;display:block;margin:auto;border-radius:6px">`:"")+
   `<div style="white-space:normal;margin-top:10px"><b>Prompt:</b> ${esc((GEN.prompts||{})[k])}<br><b>Resultado:</b> ${esc(x.detalle)}<br><span class="mut">${Math.round(x.seg)} s · VRAM pico ${esc(x.vram)} MiB · ${esc(m.config)}</span></div>`;
  $("modal").style.display="flex"}
 async function verTxt(id,k){const m=GEN.resultados.find(x=>x.id===id),x=m.pruebas[k];$("mTit").textContent=m.nombre+" · "+k;$("mTxt").textContent="cargando…";$("modal").style.display="flex";

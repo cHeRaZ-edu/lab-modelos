@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Pruebas de modelos GENERATIVOS (imagen y voz a texto). Las corre generativos.sh.
+"""Pruebas de modelos GENERATIVOS. Las corre generativos.sh.
 
   --modelo ID     genera con esa receta de gen_modelos.py y anota tiempos/VRAM en gen_resultados.csv
                   · imagen: 4 prompts con contenido verificable, misma semilla, misma resolución
+                  · video: un prompt; el juez revisa el cuadro de en medio y se mide si hay movimiento
                   · voz-a-texto: transcribe audios/*.wav y compara palabra por palabra (WER)
-  --juzgar URL    califica las imágenes pendientes preguntándole a un modelo de visión (API OpenAI)
+                  · texto-a-voz: dice textos en español y Whisper los transcribe de regreso (WER = qué tan claro)
+                  · efectos: genera sonidos para escuchar (sin calificación automática)
+  --juzgar URL    califica las imágenes y videos pendientes preguntándole a un modelo de visión (API OpenAI)
 
-Variables: LAB, GEN_MODELS, SD_BIN, WHISPER_BIN, GEN_RES, EQUIPO, ESTADO_GEN, GEN_TIEMPO_IMG
+Variables: LAB, GEN_MODELS, SD_BIN, WHISPER_BIN, AUDIOCPP_BIN, GEN_RES, EQUIPO, ESTADO_GEN, GEN_TIEMPO_IMG
 """
 import base64
 import csv
@@ -27,12 +30,14 @@ LAB = os.environ.get("LAB") or os.path.expanduser("~/lab")
 GEN_MODELS = os.path.expanduser(os.environ.get("GEN_MODELS", "~/models-gen"))
 SD_BIN = os.path.expanduser(os.environ.get("SD_BIN", "~/sd.cpp/build/bin"))
 WHISPER_BIN = os.path.expanduser(os.environ.get("WHISPER_BIN", "~/whisper.cpp/build/bin"))
+AUDIOCPP_BIN = os.path.expanduser(os.environ.get("AUDIOCPP_BIN", "~/audio.cpp/build/linux-cuda-release/bin"))
 RES = int(os.environ.get("GEN_RES", "512"))
 EQUIPO = os.environ.get("EQUIPO") or socket.gethostname()
 CSV = os.path.join(LAB, "gen_resultados.csv")
 SALIDAS = os.path.join(LAB, "gen_salidas")
 ESTADO = os.environ.get("ESTADO_GEN")
 TIEMPO_IMG = int(os.environ.get("GEN_TIEMPO_IMG", "1500"))
+TIEMPO_VIDEO = int(os.environ.get("GEN_TIEMPO_VIDEO", "3600"))
 HILOS = str(max(1, (os.cpu_count() or 4) - 1))
 ENCABEZADO = ["fecha", "equipo", "modelo", "tipo", "config", "prueba", "puntaje", "segundos", "vram_mib",
               "detalle", "archivo"]
@@ -80,6 +85,28 @@ PROMPTS = {
         "nombres": ["coche a la izquierda", "rojo", "bici a la derecha", "verde"],
     },
 }
+
+# Video: el juez ve el cuadro de en medio (mismas preguntas neutras) y aparte se mide si hay movimiento.
+VIDEO_PROMPTS = {
+    "gato_camina": {
+        "prompt": "a black cat walking slowly across a wooden table, side view, natural light, smooth motion",
+        "negativo": "static, still image, blurry, distorted, low quality, text, watermark",
+        "pregunta": "Responde SOLO un JSON con: 'animal' (qué animal hay, o 'ninguno'), 'color_animal' y "
+                    "'superficie' (sobre qué está el animal y de qué material).",
+        "revisar": lambda d: [_hay(d, "animal", r"gat|cat|felin"), _hay(d, "color_animal", r"negr|black"),
+                              _hay(d, "superficie", r"mesa|madera|wood|table")],
+        "nombres": ["gato", "negro", "mesa de madera"],
+    },
+}
+TODOS_PROMPTS = {**PROMPTS, **VIDEO_PROMPTS}
+
+# Efectos de sonido (para juegos): se generan para escucharlos, no se califican solos.
+SFX_PROMPTS = {
+    "espada": "a metal sword hitting a metal shield, single sharp clang",
+    "pasos": "slow footsteps on gravel",
+    "explosion": "a distant explosion with a long low rumble",
+}
+SFX_SEGUNDOS = 4
 
 
 def _norm(x):
@@ -148,6 +175,54 @@ def ruta_local(repo, archivo):
     return os.path.join(GEN_MODELS, repo.replace("/", "__"), archivo)
 
 
+def audiocpp():
+    """El CLI de audio.cpp (compilar_generativos.sh lo deja en build/linux-cuda-release/bin)."""
+    import glob
+    p = binario(AUDIOCPP_BIN, "audiocpp_cli")
+    if p:
+        return p
+    otros = sorted(glob.glob(os.path.expanduser("~/audio.cpp/build/*/bin/audiocpp_cli")) +
+                   glob.glob(os.path.expanduser("~/audio.cpp/build/bin/audiocpp_cli")))
+    return otros[0] if otros else None
+
+
+def duracion_audio(ruta):
+    """Segundos de un .wav leyendo su encabezado (sirve con PCM y con float, que el módulo wave no abre)."""
+    import struct
+    try:
+        with open(ruta, "rb") as f:
+            if f.read(4) != b"RIFF":
+                return 0.0
+            f.read(8)
+            byte_rate, datos = 0, 0
+            while True:
+                h = f.read(8)
+                if len(h) < 8:
+                    break
+                cid, tam = h[:4], struct.unpack("<I", h[4:])[0]
+                if cid == b"fmt ":
+                    fmt = f.read(tam)
+                    byte_rate = struct.unpack("<I", fmt[8:12])[0]
+                    continue
+                if cid == b"data":
+                    datos = tam
+                    break
+                f.seek(tam + (tam & 1), 1)
+        return datos / byte_rate if byte_rate else 0.0
+    except Exception:
+        return 0.0
+
+
+def a_16k(ruta):
+    """Whisper espera 16 kHz mono. Si hay ffmpeg se convierte; si no, se usa tal cual (whisper.cpp suele remuestrear)."""
+    if not shutil.which("ffmpeg"):
+        return ruta
+    salida = ruta[:-4] + ".16k.wav"
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", ruta, "-ar", "16000", "-ac", "1", salida],
+                       capture_output=True, timeout=120)
+    return salida if r.returncode == 0 and os.path.exists(salida) else ruta
+
+
 def abrir_csv():
     nuevo = not os.path.exists(CSV)
     f = open(CSV, "a", newline="")
@@ -188,7 +263,7 @@ def revisar_planas():
         filas = list(csv.DictReader(f))
     n = 0
     for x in filas:
-        if x["tipo"] == "imagen" and x["detalle"].startswith("imagen plana") and x["archivo"]:
+        if x["tipo"] in ("imagen", "video") and re.match(r"(imagen|video) plan[ao]", x["detalle"]) and x["archivo"]:
             ruta = os.path.join(SALIDAS, x["archivo"])
             if os.path.exists(ruta) and not imagen_plana(ruta):
                 x["puntaje"], x["detalle"] = "", "pendiente de juez"
@@ -203,8 +278,9 @@ def revisar_planas():
     return 0
 
 
-ESENCIALES = {"--diffusion-model", "--vae", "--llm"}          # archivos: nunca se quitan
-CON_VALOR = {"--cfg-scale", "--steps", "--type", "--sampling-method", "--sampler", "--flash-attn"} | ESENCIALES
+ESENCIALES = {"--diffusion-model", "--vae", "--llm", "--t5xxl"}          # archivos: nunca se quitan
+CON_VALOR = {"--cfg-scale", "--steps", "--type", "--sampling-method", "--sampler", "--flash-attn", "--sigmas",
+             "--model-args", "--flow-shift", "--video-frames", "--fps"} | ESENCIALES
 ALIAS = {"--diffusion-fa": [["--flash-attn", "on"]], "--sampling-method": [["--sampler"]], "--llm": [["--text-encoder"]]}
 
 
@@ -236,11 +312,12 @@ def adaptar_args(args, ayuda):
     return salida, avisos
 
 
-def correr_imagen(mid, r):
+def preparar_sd(r):
+    """Arma los parámetros de sd-cli para una receta. Regresa (sd, args_archivos, args_receta, config) o None."""
     sd = binario(SD_BIN, "sd-cli", "sd")
     if not sd:
         print(f"no encuentro sd-cli en {SD_BIN} (corre compilar_generativos.sh)")
-        return 2
+        return None
     try:
         h = subprocess.run([sd, "-h"], capture_output=True, text=True, timeout=60)
         ayuda = h.stdout + h.stderr
@@ -251,16 +328,33 @@ def correr_imagen(mid, r):
         p = ruta_local(repo, archivo)
         if not os.path.exists(p):
             print(f"falta {p}")
-            return 2
-        args += {"diffusion": ["--diffusion-model"], "llm": ["--llm"], "vae": ["--vae"], "modelo": ["-m"]}[rol] + [p]
+            return None
+        args += {"diffusion": ["--diffusion-model"], "llm": ["--llm"], "vae": ["--vae"], "t5": ["--t5xxl"],
+                 "modelo": ["-m"]}[rol] + [p]
     args, av1 = adaptar_args(args, ayuda)
     a, av2 = adaptar_args(list(r["args"]), ayuda)
     if av1 + av2:
         print("  parámetros adaptados a esta versión de sd-cli:", ", ".join(av1 + av2))
+    w, h = r.get("res") or (RES, RES)
     pasos = a[a.index("--steps") + 1] if "--steps" in a else "?"
     cfg = a[a.index("--cfg-scale") + 1] if "--cfg-scale" in a else "?"
-    config = f"{RES}x{RES} {pasos} pasos cfg{cfg}" + (" offload" if "--offload-to-cpu" in a else "") + \
+    config = f"{w}x{h} {pasos} pasos cfg{cfg}" + (" offload" if "--offload-to-cpu" in a else "") + \
              (" fa" if ("--diffusion-fa" in a or "--flash-attn" in a) else "") + (f" {a[a.index('--type') + 1]}" if "--type" in a else "")
+    if "--video-frames" in a:
+        config += f" {a[a.index('--video-frames') + 1]} cuadros"
+    return sd, args, a, config
+
+
+def error_de_log(texto_log, rc):
+    return next((l.strip() for l in reversed(texto_log.splitlines())
+                 if re.search(r"error|fail|out of memory", l, re.I)), f"código {rc}")
+
+
+def correr_imagen(mid, r):
+    prep = preparar_sd(r)
+    if not prep:
+        return 2
+    sd, args, a, config = prep
     carpeta = os.path.join(SALIDAS, mid)
     os.makedirs(carpeta, exist_ok=True)
     f, w = abrir_csv()
@@ -285,15 +379,87 @@ def correr_imagen(mid, r):
             extra = f" · muestreo {float(muestreo[-1]):.0f}s" if muestreo else ""
             rel = os.path.relpath(salida, SALIDAS)
             if rc != 0 or not os.path.exists(salida):
-                err = next((l.strip() for l in reversed(texto_log.splitlines())
-                            if re.search(r"error|fail|out of memory", l, re.I)), f"código {rc}")
-                anotar(w, mid, "imagen", config, pid, 0.0, seg, vram.pico, f"no generó: {err[:90]}")
+                anotar(w, mid, "imagen", config, pid, 0.0, seg, vram.pico, f"no generó: {error_de_log(texto_log, rc)[:90]}")
             elif imagen_plana(salida):
                 anotar(w, mid, "imagen", config, pid, 0.0, seg, vram.pico, "imagen plana (un solo color): falló", rel)
             else:
                 anotar(w, mid, "imagen", config, pid, None, seg, vram.pico, "pendiente de juez" + extra, rel)
             f.flush()
             print(f"  {pid:10s} {seg:7.1f}s  VRAM {vram.pico}  {'ok' if os.path.exists(salida) else 'FALLÓ'}")
+    finally:
+        f.close()
+    return 0
+
+
+# ---------------------------------------------------------------- video
+
+def movimiento(cuadros):
+    """Diferencia promedio (0-255) entre el primer y el último cuadro. Casi 0 = video congelado."""
+    try:
+        from PIL import Image, ImageChops, ImageStat
+    except ImportError:
+        return None
+    try:
+        with Image.open(cuadros[0]) as a, Image.open(cuadros[-1]) as b:
+            return ImageStat.Stat(ImageChops.difference(a.convert("L"), b.convert("L"))).mean[0]
+    except Exception:
+        return None
+
+
+def hacer_gif(cuadros, salida, fps=8):
+    try:
+        from PIL import Image
+        ims = [Image.open(c).convert("RGB") for c in cuadros]
+        ims[0].save(salida, save_all=True, append_images=ims[1:], duration=int(1000 / fps), loop=0)
+        return True
+    except Exception:
+        return False
+
+
+def correr_video(mid, r):
+    import glob
+    prep = preparar_sd(r)
+    if not prep:
+        return 2
+    sd, args, a, config = prep
+    w_, h_ = r.get("res") or (RES, RES)
+    carpeta = os.path.join(SALIDAS, mid)
+    os.makedirs(carpeta, exist_ok=True)
+    f, w = abrir_csv()
+    try:
+        for i, (pid, p) in enumerate(VIDEO_PROMPTS.items(), 1):
+            estado(f"{i}/{len(VIDEO_PROMPTS)} video:{pid}")
+            dir_cuadros = os.path.join(carpeta, pid)
+            shutil.rmtree(dir_cuadros, ignore_errors=True)
+            os.makedirs(dir_cuadros)
+            log = os.path.join(carpeta, f"{pid}.log")
+            cmd = [sd] + args + ["-p", p["prompt"], "-n", p["negativo"], "-W", str(w_), "-H", str(h_), "-s", "42",
+                                 "-o", os.path.join(dir_cuadros, "f_%03d.png"), "-t", HILOS] + a
+            t0 = time.time()
+            with VramPico() as vram, open(log, "w") as lf:
+                try:
+                    rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=TIEMPO_VIDEO).returncode
+                except subprocess.TimeoutExpired:
+                    rc = "tiempo"
+            seg = time.time() - t0
+            cuadros = sorted(glob.glob(os.path.join(dir_cuadros, "f_*.png")))
+            if rc != 0 or not cuadros:
+                anotar(w, mid, "video", config, pid, 0.0, seg, vram.pico,
+                       f"no generó: {error_de_log(open(log, errors='ignore').read(), rc)[:90]}")
+                f.flush()
+                continue
+            medio = cuadros[len(cuadros) // 2]
+            rel = os.path.relpath(medio, SALIDAS)
+            hacer_gif(cuadros, os.path.join(carpeta, f"{pid}.gif"))
+            mov = movimiento(cuadros)
+            txt_mov = "movimiento: ?" if mov is None else f"movimiento: {'sí' if mov >= 2 else 'no'} (Δ{mov:.1f})"
+            if imagen_plana(medio):
+                anotar(w, mid, "video", config, pid, 0.0, seg, vram.pico, "video plano (un solo color): falló", rel)
+            else:
+                anotar(w, mid, "video", config, pid, None, seg, vram.pico,
+                       f"pendiente de juez · {txt_mov} · {len(cuadros)} cuadros", rel)
+            f.flush()
+            print(f"  {pid:12s} {seg:7.1f}s  VRAM {vram.pico}  {len(cuadros)} cuadros  {txt_mov}")
     finally:
         f.close()
     return 0
@@ -323,11 +489,28 @@ def duracion_wav(ruta):
         return w.getnframes() / w.getframerate()
 
 
+def transcribir_audiocpp(cli, familia, modelo, wav, idioma, salida_txt):
+    p = subprocess.run([cli, "--task", "asr", "--family", familia, "--model", modelo, "--backend", "cuda",
+                        "--audio", wav, "--language", idioma, "--text-out", salida_txt, "--threads", HILOS],
+                       capture_output=True, text=True, timeout=600)
+    if os.path.exists(salida_txt):
+        return open(salida_txt, errors="ignore").read().strip()
+    err = (p.stderr or p.stdout).strip().splitlines()
+    return "" if p.returncode == 0 else f"[error] {(err or ['?'])[-1][:120]}"
+
+
 def correr_stt(mid, r):
-    wh = binario(WHISPER_BIN, "whisper-cli", "main")
-    if not wh:
-        print(f"no encuentro whisper-cli en {WHISPER_BIN} (corre compilar_generativos.sh)")
-        return 2
+    motor = r.get("motor", "whisper")
+    if motor == "audiocpp":
+        wh = audiocpp()
+        if not wh:
+            print("no encuentro audiocpp_cli (corre compilar_generativos.sh)")
+            return 2
+    else:
+        wh = binario(WHISPER_BIN, "whisper-cli", "main")
+        if not wh:
+            print(f"no encuentro whisper-cli en {WHISPER_BIN} (corre compilar_generativos.sh)")
+            return 2
     repo, archivo, _ = r["archivos"][0]
     modelo = ruta_local(repo, archivo)
     if not os.path.exists(modelo):
@@ -344,9 +527,13 @@ def correr_stt(mid, r):
             t0 = time.time()
             with VramPico() as vram:
                 try:
-                    p = subprocess.run([wh, "-m", modelo, "-f", wav, "-l", a["idioma"], "-nt", "-np", "-t", HILOS],
-                                       capture_output=True, text=True, timeout=600)
-                    hip = p.stdout.strip()
+                    if motor == "audiocpp":
+                        hip = transcribir_audiocpp(wh, r["familia"], modelo, wav, a["idioma"],
+                                                   os.path.join(carpeta, f"{aid}.salida.txt"))
+                    else:
+                        p = subprocess.run([wh, "-m", modelo, "-f", wav, "-l", a["idioma"], "-nt", "-np", "-t", HILOS],
+                                           capture_output=True, text=True, timeout=600)
+                        hip = p.stdout.strip()
                 except subprocess.TimeoutExpired:
                     hip = ""
             seg = time.time() - t0
@@ -354,11 +541,140 @@ def correr_stt(mid, r):
                 tf.write(f"REFERENCIA: {a['texto']}\nTRANSCRIPCIÓN: {hip}\n")
             e = wer(a["texto"], hip)
             rt = duracion_wav(wav) / seg if seg else 0
-            anotar(w, mid, "voz-a-texto", f"whisper.cpp {HILOS} hilos", aid, max(0.0, 1 - e), seg, vram.pico,
+            motor_txt = f"audio.cpp {r['familia']}" if motor == "audiocpp" else f"whisper.cpp {HILOS} hilos"
+            anotar(w, mid, "voz-a-texto", motor_txt, aid, max(0.0, 1 - e), seg, vram.pico,
                    f"WER {e * 100:.0f}% · {rt:.1f}x tiempo real · «{hip[:60]}»", os.path.relpath(
                        os.path.join(carpeta, f"{aid}.txt"), SALIDAS))
             f.flush()
             print(f"  {aid:12s} WER {e * 100:5.1f}%  {seg:5.1f}s  «{hip[:50]}»")
+    finally:
+        f.close()
+    return 0
+
+
+# ---------------------------------------------------------------- texto a voz y efectos (audio.cpp)
+
+def whisper_juez():
+    """El Whisper con el que se califica la voz generada: el mejor que ya esté descargado."""
+    wh = binario(WHISPER_BIN, "whisper-cli", "main")
+    if not wh:
+        return None, None
+    for mid in ("whisper-large-v3-turbo-q5", "whisper-large-v3-turbo", "whisper-medium-q5", "whisper-small"):
+        repo, archivo, _ = CATALOGO[mid]["archivos"][0]
+        if os.path.exists(ruta_local(repo, archivo)):
+            return wh, (mid, ruta_local(repo, archivo))
+    return wh, None
+
+
+def correr_tts(mid, r):
+    cli = audiocpp()
+    if not cli:
+        print("no encuentro audiocpp_cli (corre compilar_generativos.sh)")
+        return 2
+    repo, archivo, _ = r["archivos"][0]
+    modelo = ruta_local(repo, archivo)
+    if not os.path.exists(modelo):
+        print(f"falta {modelo}")
+        return 2
+    textos = json.load(open(os.path.join(AQUI, "audios", "textos.json")))
+    vistos, frases = set(), {}
+    for aid, a in textos.items():            # las frases en español, sin repetir texto
+        if a["idioma"] == "es" and a["texto"] not in vistos:
+            vistos.add(a["texto"])
+            frases[aid] = a["texto"]
+    carpeta = os.path.join(SALIDAS, mid)
+    os.makedirs(carpeta, exist_ok=True)
+    opciones = r.get("opciones", [])
+    config = f"audio.cpp {r['familia']} " + " ".join(opciones[i + 1] for i in range(0, len(opciones) - 1, 2))
+    generados = []
+    for i, (aid, texto) in enumerate(frases.items(), 1):          # 1) generar (se mide solo esto)
+        estado(f"{i}/{len(frases)} voz:{aid}")
+        wav = os.path.join(carpeta, f"{aid}.wav")
+        if os.path.exists(wav):
+            os.remove(wav)
+        log = os.path.join(carpeta, f"{aid}.log")
+        cmd = [cli, "--task", "tts", "--family", r["familia"], "--model", modelo, "--backend", "cuda",
+               "--text", texto, "--out", wav, "--threads", HILOS] + opciones
+        t0 = time.time()
+        with VramPico() as vram, open(log, "w") as lf:
+            try:
+                rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=900).returncode
+            except subprocess.TimeoutExpired:
+                rc = "tiempo"
+        generados.append((aid, texto, wav, rc, time.time() - t0, vram.pico, log))
+        print(f"  {aid:12s} {time.time() - t0:6.1f}s  {'ok' if os.path.exists(wav) else 'FALLÓ'}")
+    wh, juez = whisper_juez()                                     # 2) Whisper lo transcribe de regreso
+    f, w = abrir_csv()
+    try:
+        for aid, texto, wav, rc, seg, vram, log in generados:
+            if rc != 0 or not os.path.exists(wav) or duracion_audio(wav) <= 0:
+                err = error_de_log(open(log, errors="ignore").read(), rc)
+                anotar(w, mid, "texto-a-voz", config, aid, 0.0, seg, vram, f"no generó: {err[:90]}")
+                continue
+            dur = duracion_audio(wav)
+            rt = dur / seg if seg else 0
+            rel = os.path.relpath(wav, SALIDAS)
+            if not juez:
+                anotar(w, mid, "texto-a-voz", config, aid, None, seg, vram,
+                       f"sin Whisper para calificar · {dur:.1f}s de audio · {rt:.1f}x tiempo real", rel)
+                continue
+            estado(f"juez de voz: {aid}")
+            p = subprocess.run([wh, "-m", juez[1], "-f", a_16k(wav), "-l", "es", "-nt", "-np", "-t", HILOS],
+                               capture_output=True, text=True, timeout=600)
+            hip = p.stdout.strip()
+            e = wer(texto, hip)
+            with open(os.path.join(carpeta, f"{aid}.txt"), "w") as tf:
+                tf.write(f"TEXTO: {texto}\nWHISPER ENTENDIÓ: {hip}\n")
+            anotar(w, mid, "texto-a-voz", config, aid, max(0.0, 1 - e), seg, vram,
+                   f"WER {e * 100:.0f}% · {rt:.1f}x tiempo real · {dur:.1f}s de audio · «{hip[:60]}»", rel)
+            f.flush()
+            print(f"  {aid:12s} WER {e * 100:5.1f}%  «{hip[:50]}»")
+    finally:
+        f.close()
+    return 0
+
+
+def correr_efectos(mid, r):
+    cli = audiocpp()
+    if not cli:
+        print("no encuentro audiocpp_cli (corre compilar_generativos.sh)")
+        return 2
+    repo, archivo, _ = r["archivos"][0]
+    modelo = ruta_local(repo, archivo)
+    if not os.path.exists(modelo):
+        print(f"falta {modelo}")
+        return 2
+    carpeta = os.path.join(SALIDAS, mid)
+    os.makedirs(carpeta, exist_ok=True)
+    config = f"audio.cpp {r['familia']} {SFX_SEGUNDOS}s semilla 42"
+    f, w = abrir_csv()
+    try:
+        for i, (pid, prompt) in enumerate(SFX_PROMPTS.items(), 1):
+            estado(f"{i}/{len(SFX_PROMPTS)} efecto:{pid}")
+            wav = os.path.join(carpeta, f"{pid}.wav")
+            if os.path.exists(wav):
+                os.remove(wav)
+            log = os.path.join(carpeta, f"{pid}.log")
+            cmd = [cli, "--task", "sfx", "--family", r["familia"], "--model", modelo, "--backend", "cuda",
+                   "--text", prompt, "--duration-seconds", str(SFX_SEGUNDOS), "--seed", "42", "--out", wav,
+                   "--threads", HILOS]
+            t0 = time.time()
+            with VramPico() as vram, open(log, "w") as lf:
+                try:
+                    rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=900).returncode
+                except subprocess.TimeoutExpired:
+                    rc = "tiempo"
+            seg = time.time() - t0
+            if rc != 0 or not os.path.exists(wav):
+                anotar(w, mid, "efectos", config, pid, 0.0, seg, vram.pico,
+                       f"no generó: {error_de_log(open(log, errors='ignore').read(), rc)[:90]}")
+            else:
+                dur = duracion_audio(wav)
+                anotar(w, mid, "efectos", config, pid, None, seg, vram.pico,
+                       f"para escuchar · {dur:.1f}s de audio · {dur / seg if seg else 0:.1f}x tiempo real",
+                       os.path.relpath(wav, SALIDAS))
+            f.flush()
+            print(f"  {pid:10s} {seg:6.1f}s  {'ok' if os.path.exists(wav) else 'FALLÓ'}")
     finally:
         f.close()
     return 0
@@ -395,26 +711,29 @@ def juzgar(url, juez):
         return 0
     with open(CSV, newline="") as f:
         filas = list(csv.DictReader(f))
-    pendientes = [x for x in filas if x["tipo"] == "imagen" and x["puntaje"] == "" and x["archivo"]]
+    pendientes = [x for x in filas if x["tipo"] in ("imagen", "video") and x["puntaje"] == "" and x["archivo"]]
     print(f"juez: {juez} · {len(pendientes)} imágenes")
     for i, x in enumerate(pendientes, 1):
         estado(f"{i}/{len(pendientes)} juez:{x['modelo']}:{x['prueba']}")
-        p = PROMPTS.get(x["prueba"])
+        p = TODOS_PROMPTS.get(x["prueba"])
         ruta = os.path.join(SALIDAS, x["archivo"])
         if not p or not os.path.exists(ruta):
             continue
         try:
             d = sacar_json(preguntar_imagen(url, ruta, p["pregunta"]))
         except Exception as e:
-            x["detalle"] = f"el juez falló: {str(e)[:60]}"
+            x["detalle"] = f"el juez falló: {str(e)[:60]} · " + re.sub(r"^el juez[^·]*·\s*", "", x["detalle"])
             continue
         if not isinstance(d, dict):
-            x["puntaje"], x["detalle"] = "", "el juez no devolvió JSON"
+            x["puntaje"], x["detalle"] = "", "el juez no devolvió JSON · " + re.sub(r"^el juez[^·]*·\s*", "", x["detalle"])
             continue
-        checks = p["revisar"](d)
-        falla = [n for n, ok in zip(p["nombres"], checks) if not ok and not n.startswith("(")]
+        checks, nombres = p["revisar"](d), list(p["nombres"])
+        if x["tipo"] == "video" and "movimiento: ?" not in x["detalle"]:      # un video congelado no cuenta
+            checks.append("movimiento: sí" in x["detalle"])
+            nombres.append("se mueve")
+        falla = [n for n, ok in zip(nombres, checks) if not ok and not n.startswith("(")]
         x["puntaje"] = round(sum(checks) / len(checks), 3)
-        base = re.sub(r"pendiente de juez", "", x["detalle"]).strip(" ·")
+        base = re.sub(r"pendiente de juez|el juez (falló|no devolvió JSON)[^·]*", "", x["detalle"]).strip(" ·")
         x["detalle"] = (f"{sum(checks)}/{len(checks)}" + (f" · falta: {', '.join(falla)}" if falla else "")
                         + f" · juez vio {json.dumps(d, ensure_ascii=False)[:90]}" + (f" · {base}" if base else ""))
         print(f"  {x['modelo']:22s} {x['prueba']:10s} {x['puntaje']}")
@@ -434,7 +753,9 @@ def main():
             print("no existe en el catálogo:", a[1])
             return 2
         print(f"== {a[1]} ({r['tipo']}) en {EQUIPO} ==")
-        return correr_imagen(a[1], r) if r["tipo"] == "imagen" else correr_stt(a[1], r)
+        correr = {"imagen": correr_imagen, "video": correr_video, "voz-a-texto": correr_stt,
+                  "texto-a-voz": correr_tts, "efectos": correr_efectos}.get(r["tipo"])
+        return correr(a[1], r) if correr else 2
     if a[:1] == ["--revisar-planas"]:
         return revisar_planas()
     if a[:1] == ["--juzgar"] and len(a) > 1:
