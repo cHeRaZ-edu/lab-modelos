@@ -75,7 +75,7 @@ PYX
 }
 
 INICIO_CORRIDA=$(date +%s)
-ESTADO_MODELO=""; ESTADO_FASE="iniciando"; ESTADO_IDX=0; ESTADO_TOTAL=0; INICIO_MODELO=0; ESTADO_SUITES=""
+SALTADOS=""; ESTADO_MODELO=""; ESTADO_FASE="iniciando"; ESTADO_IDX=0; ESTADO_TOTAL=0; INICIO_MODELO=0; ESTADO_SUITES=""
 estado() {  # escribe estado.json para el panel
   local corriendo="${1:-true}"
   printf '{"corriendo": %s, "fase": "%s", "modelo": "%s", "suites": "%s", "idx": %s, "total": %s, "inicio_modelo": %s, "inicio_corrida": %s, "actualizado": %s}\n' \
@@ -154,11 +154,12 @@ pendientes() {
 }
 
 probar() {  # $1 = línea de la cola
-  local repo patron extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre suites razona mmproj mmproj_args config
+  local repo patron busca extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre suites razona mmproj mmproj_args config
   IFS='|' read -r repo patron extra <<< "$1"
   repo="$(limpia "$repo")"; patron="$(limpia "$patron")"; extra="$(limpia "${extra:-}")"
   clave="$repo|$patron"
   grep -qxF "$clave" "$HECHOS" && return 0     # lo quitaron desde el panel mientras corría
+  [[ "$SALTADOS" == *"<$clave>"* ]] && return 0   # ya se saltó en esta corrida (se reintenta la próxima)
   INICIO_MODELO=$(date +%s); ESTADO_MODELO="$patron"; fase "preparando"
   log "=== $repo ($patron) ==="
 
@@ -170,19 +171,31 @@ probar() {  # $1 = línea de la cola
     echo "$clave" >> "$HECHOS"; return 0
   fi
 
-  archivo="$(buscar_gguf "$patron")"
+  # Un patrón con * se resuelve contra los archivos de ESTE repo en Hugging Face. Si no, '*Q4_K_M*' agarraría
+  # cualquier .gguf ya descargado de otro modelo (y se probaría el modelo equivocado).
+  busca="$patron"
+  if [ "$repo" != local ] && [[ "$patron" == *[\*\?\[]* ]]; then
+    busca="$(python3 "$LAB/descubrir.py" --resolver "$repo" "$patron" 2>>"$LOG")"
+    if [ -z "$busca" ]; then
+      log "SALTADO por ahora: no pude confirmar qué archivo de $repo corresponde a '$patron' (¿sin red o sin coincidencias?)"
+      SALTADOS+="<$clave>"; return 0
+    fi
+    log "patrón '$patron' → $busca"
+  fi
+
+  archivo="$(buscar_gguf "$busca")"
   if [ -z "$archivo" ]; then
     libre="$(df --output=avail -BG "$MODELS" | tail -1 | tr -dc '0-9')"
     if [ "${libre:-0}" -lt "$MIN_LIBRE_GB" ]; then
       log "SALTADO: solo quedan ${libre}GB libres (mínimo $MIN_LIBRE_GB)"; return 0
     fi
     fase "descargando"; log "descargando..."
-    if ! "$HF" download "$repo" --include "$patron" --local-dir "$MODELS" >>"$LOG" 2>&1; then
+    if ! "$HF" download "$repo" --include "$busca" --local-dir "$MODELS" >>"$LOG" 2>&1; then
       log "ERROR: falló la descarga de $repo"; echo "$clave" >> "$HECHOS"; return 0
     fi
-    archivo="$(buscar_gguf "$patron")"
+    archivo="$(buscar_gguf "$busca")"
     if [ -z "$archivo" ]; then
-      log "ERROR: descargó pero no encuentro un .gguf con '$patron'"; echo "$clave" >> "$HECHOS"; return 0
+      log "ERROR: descargó pero no encuentro un .gguf con '$busca'"; echo "$clave" >> "$HECHOS"; return 0
     fi
   fi
   nombre="$(basename "$archivo")"

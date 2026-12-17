@@ -136,6 +136,24 @@ def verificar(repo, patron):
     }
 
 
+def resolver(repo, patron):
+    """Archivo exacto (ruta dentro del repo) que corresponde a un patrón con * DE ESE REPO.
+    Así '*Q4_K_M*' nunca agarra un .gguf de otro modelo que ya esté en ~/models."""
+    p = patron.lower()
+    m = [(r, g) for r, g in archivos_gguf(repo)
+         if fnmatch.fnmatch(r.lower(), p) or fnmatch.fnmatch(os.path.basename(r).lower(), p)]
+    if not m:
+        return None
+
+    def orden(x):
+        base = os.path.basename(x[0])
+        for i, q in enumerate(QUANTS):
+            if re.search(r"(^|[-_.])" + re.escape(q) + r"([-_.]|$)", base, re.I):
+                return (i, x[1])
+        return (len(QUANTS), x[1])
+    return sorted(m, key=orden)[0][0]
+
+
 def candidatos_repos():
     limite = datetime.now(timezone.utc) - timedelta(days=DIAS)
     vistos = {}
@@ -198,6 +216,12 @@ def agregar_a_cola(items, etiqueta="auto"):
 
 
 def main():
+    if len(sys.argv) >= 4 and sys.argv[1] == "--resolver":       # lo usa lab.sh
+        r = resolver(sys.argv[2], sys.argv[3])
+        if not r:
+            sys.exit(1)
+        print(r)
+        return
     if "--json" in sys.argv:
         print(json.dumps(lista_candidatos(maximo=12), ensure_ascii=False))
         return
