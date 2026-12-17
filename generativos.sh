@@ -23,9 +23,6 @@ estado() {
 }
 fase() { FASE="$1"; estado; }
 
-exec 9>"$LAB/.lock"
-flock -n 9 || { echo "otra corrida del lab (LLM o generativos) está en curso"; exit 0; }
-
 terminar() {
   [ -n "$JUEZ_PID" ] && { kill "$JUEZ_PID" 2>/dev/null; wait "$JUEZ_PID" 2>/dev/null; }
   if [ "$SERVICIO_PARADO" = 1 ]; then "$LAB/servicio.sh" iniciar && log "servicio de inferencia reactivado"; fi
@@ -33,6 +30,14 @@ terminar() {
 }
 trap terminar EXIT
 trap 'log "corrida detenida"; exit 130' INT TERM
+
+# Comparte el candado con lab.sh. Si el lab de texto está corriendo, espera su turno (no se sale).
+exec 9>"$LAB/.lock"
+if ! flock -n 9; then
+  FASE="esperando a que termine el lab de texto"; estado; log "$FASE"
+  flock 9
+  log "turno de generativos"
+fi
 
 parar_servicio() {
   [ "$SERVICIO_PARADO" = 1 ] && return 0
