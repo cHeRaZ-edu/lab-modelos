@@ -56,17 +56,24 @@ def chat(messages, tools=None, think=None, max_tokens=None):
         "messages": messages,
         **muestreo,
         "max_tokens": max_tokens or (4096 if pensar else MAX_TOKENS),
-        "chat_template_kwargs": {"enable_thinking": pensar},
+        # enable_thinking lo respetan Qwen/gemma; reasoning_effort lo respeta gpt-oss (que siempre razona)
+        "chat_template_kwargs": {"enable_thinking": pensar, "reasoning_effort": "medium" if pensar else "low"},
     }
     if tools:
         body["tools"] = tools
-    req = urllib.request.Request(URL, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=900) as r:
-        data = json.load(r)
-    seg = time.time() - t0
+    data = _post(body)
     msg = data["choices"][0]["message"]
+    # Un modelo que razona sí o sí (gpt-oss y similares) puede gastarse todos los tokens pensando y
+    # dejar la respuesta vacía. Eso no es fallar la tarea: se le da una vez más espacio suficiente.
+    if (not (msg.get("content") or "").strip() and not msg.get("tool_calls")
+            and (msg.get("reasoning_content") or "").strip()
+            and data["choices"][0].get("finish_reason") == "length" and body["max_tokens"] < 8192):
+        ULTIMA["texto"] += f"[se quedó sin tokens pensando con {body['max_tokens']}; reintento con 8192]\n"
+        body["max_tokens"] = 8192
+        data = _post(body)
+        msg = data["choices"][0]["message"]
+    seg = time.time() - t0
     razonamiento = msg.get("reasoning_content") or ""
     parte = (("[RAZONAMIENTO]\n" + razonamiento + "\n\n[RESPUESTA]\n") if razonamiento else "")
     parte += (msg.get("content") or "")
@@ -75,6 +82,13 @@ def chat(messages, tools=None, think=None, max_tokens=None):
     ULTIMA["texto"] += parte + "\n"
     tokens = data.get("usage", {}).get("completion_tokens", 0)
     return msg, seg, tokens
+
+
+def _post(body):
+    req = urllib.request.Request(URL, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        return json.load(r)
 
 
 def preguntar(prompt, think=None, max_tokens=None):
