@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Laboratorio de modelos desatendido (Dell: GTX 1050 4GB + 24GB RAM).
 # Por cada modelo pendiente (cola.txt + .gguf sueltos en ~/models):
-#   descarga -> levanta llama-server -> mide velocidad -> 7 pruebas -> anota -> REPORTE.md
+#   descarga -> levanta llama-server -> mide velocidad -> suites de pruebas según su ficha -> REPORTE.md
+#   (todos: trabajo, instrucciones, contexto, agente, código, razonamiento; visión si trae mmproj)
 # Modelos de hasta GPU_MAX_GB van completos a la GPU; los más grandes se reparten GPU+RAM solos.
 # Si agregas modelos a la cola mientras corre, los toma al terminar la vuelta actual.
 set -u
@@ -23,7 +24,7 @@ TAREA="$LAB/.tarea"
 GPU_MAX_GB=3.3         # hasta este tamaño: todo en GPU (-ngl 99). Más grande: GPU + RAM automático
 MIN_LIBRE_GB=15        # no descarga si quedan menos GB libres en disco
 BORRAR_SI_MENOR=0      # borra el .gguf si su puntaje (%) queda abajo de esto. 0 = nunca
-TIEMPO_MAX=60m         # tiempo máximo de pruebas por modelo
+TIEMPO_MAX=120m        # tiempo máximo de pruebas por modelo (son ~26 pruebas)
 ESPERA_CARGA=300       # segundos máximos para que cargue el servidor
 AUTO_DESCUBRIR=1       # 1 = al iniciar busca candidatos nuevos en Hugging Face
 
@@ -36,12 +37,38 @@ flock -n 9 || { echo "Ya hay una corrida del laboratorio en curso."; exit 0; }
 
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 
+# mmproj (el "ojo" de los modelos de visión). Cada repo en su carpeta: unsloth usa el mismo nombre en todos.
+dir_mmproj() { echo "$MODELS/mmproj/${1//\//__}"; }
+buscar_mmproj() {
+  local d f; d="$(dir_mmproj "$1")"; [ -d "$d" ] || return 0
+  for pref in Q8_0 F16 BF16 ""; do
+    f="$(find "$d" -iname "*mmproj*${pref}*.gguf" 2>/dev/null | sort | head -1)"
+    [ -n "$f" ] && { echo "$f"; return 0; }
+  done
+}
+bajar_mmproj() {  # baja SOLO el mmproj preferido (Q8_0 > F16 > BF16 > el que haya)
+  local nombre
+  nombre="$("$PY" - "$1" <<'PYX' 2>>"$LOG"
+import sys
+from huggingface_hub import list_repo_files
+fs = [f for f in list_repo_files(sys.argv[1]) if "mmproj" in f.lower() and f.endswith(".gguf")]
+for pref in ("Q8_0", "F16", "BF16", ""):
+    m = [f for f in fs if pref.lower() in f.lower()]
+    if m:
+        print(sorted(m)[0]); break
+PYX
+)"
+  [ -z "$nombre" ] && { log "el repo $1 no trae mmproj"; return 0; }
+  log "bajando mmproj: $nombre"
+  "$HF" download "$1" --include "$nombre" --local-dir "$(dir_mmproj "$1")" >>"$LOG" 2>&1 || log "no pude bajar el mmproj"
+}
+
 INICIO_CORRIDA=$(date +%s)
-ESTADO_MODELO=""; ESTADO_FASE="iniciando"; ESTADO_IDX=0; ESTADO_TOTAL=0; INICIO_MODELO=0
+ESTADO_MODELO=""; ESTADO_FASE="iniciando"; ESTADO_IDX=0; ESTADO_TOTAL=0; INICIO_MODELO=0; ESTADO_SUITES=""
 estado() {  # escribe estado.json para el panel
   local corriendo="${1:-true}"
-  printf '{"corriendo": %s, "fase": "%s", "modelo": "%s", "idx": %s, "total": %s, "inicio_modelo": %s, "inicio_corrida": %s, "actualizado": %s}\n' \
-    "$corriendo" "$ESTADO_FASE" "$ESTADO_MODELO" "$ESTADO_IDX" "$ESTADO_TOTAL" \
+  printf '{"corriendo": %s, "fase": "%s", "modelo": "%s", "suites": "%s", "idx": %s, "total": %s, "inicio_modelo": %s, "inicio_corrida": %s, "actualizado": %s}\n' \
+    "$corriendo" "$ESTADO_FASE" "$ESTADO_MODELO" "$ESTADO_SUITES" "$ESTADO_IDX" "$ESTADO_TOTAL" \
     "$INICIO_MODELO" "$INICIO_CORRIDA" "$(date +%s)" > "$ESTADO.tmp" && mv "$ESTADO.tmp" "$ESTADO"
 }
 fase() { ESTADO_FASE="$1"; estado; }
@@ -116,7 +143,7 @@ pendientes() {
 }
 
 probar() {  # $1 = línea de la cola
-  local repo patron extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre
+  local repo patron extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre suites razona mmproj mmproj_args
   IFS='|' read -r repo patron extra <<< "$1"
   repo="$(limpia "$repo")"; patron="$(limpia "$patron")"; extra="$(limpia "${extra:-}")"
   clave="$repo|$patron"
@@ -145,11 +172,32 @@ probar() {  # $1 = línea de la cola
   if awk "BEGIN{exit !($tam_gb <= $GPU_MAX_GB)}"; then modo="GPU"; ngl="-ngl 99"; else modo="GPU+RAM"; ngl=""; fi
   log "archivo: $nombre (${tam_gb} GB) modo $modo"
 
+  # ---- qué se le prueba: según su ficha (tipos de Hugging Face) ----
+  read -r suites razona < <(python3 "$LAB/fichas.py" --suites "$repo" 2>/dev/null \
+                            || echo "trabajo,instrucciones,contexto,agente,codigo,razonamiento 0")
+  mmproj_args=()
+  if [[ ",$suites," == *",vision,"* ]]; then
+    mmproj="$(buscar_mmproj "$repo")"
+    if [ -z "$mmproj" ] && [ "$repo" != local ]; then
+      fase "bajando mmproj"; bajar_mmproj "$repo"; mmproj="$(buscar_mmproj "$repo")"
+    fi
+    if [ -n "$mmproj" ]; then
+      mmproj_args=(--mmproj "$mmproj")
+      # si modelo + mmproj no caben juntos en la GPU, el mmproj se queda en CPU (más lento pero no truena)
+      awk "BEGIN{exit !($tam_gb + $(stat -c %s "$mmproj")/1073741824 > $GPU_MAX_GB)}" && mmproj_args+=(--no-mmproj-offload)
+      log "visión: $(basename "$mmproj") ${mmproj_args[*]:2}"
+    else
+      log "sin mmproj: se omite la suite de visión"; suites="${suites/,vision/}"
+    fi
+  fi
+  ESTADO_SUITES="$suites"
+  log "suites: $suites$([ "$razona" = 1 ] && echo ' (razonamiento pensando)')"
+
   parar_servicio
   fase "cargando"
   # shellcheck disable=SC2086
   "$BIN/llama-server" -m "$archivo" $ngl -fa on -c "$CTX" --parallel 1 \
-    --cache-type-k q8_0 --cache-type-v q8_0 --jinja $extra \
+    --cache-type-k q8_0 --cache-type-v q8_0 --jinja $extra "${mmproj_args[@]}" \
     --host 127.0.0.1 --port "$PORT" > "$LAB/logs/srv_${nombre%.gguf}.log" 2>&1 &
   SRV_PID=$!
   ok=0
@@ -167,7 +215,7 @@ probar() {  # $1 = línea de la cola
     log "arriba: VRAM ${vram} MiB, RAM ${ram} MiB, prompt ${pp} t/s, generación ${tg} t/s"
     fase "pruebas"
     MODELO="$nombre" URL="http://127.0.0.1:$PORT/v1/chat/completions" CSV="$LAB/resultados.csv" \
-      RESP_DIR="$LAB/respuestas" ESTADO_TAREA="$TAREA" \
+      RESP_DIR="$LAB/respuestas" ESTADO_TAREA="$TAREA" SUITES="$suites" RAZONA="$razona" \
       timeout "$TIEMPO_MAX" python3 "$LAB/pruebas.py" >> "$LOG" 2>&1 || log "pruebas.py terminó con error o por tiempo"
     rm -f "$TAREA"
   else

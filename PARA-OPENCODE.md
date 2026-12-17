@@ -15,6 +15,9 @@ Pega esta sección en ~/AGENTS.md del agente-server.
 - Los candidatos también llegan solos: `descubrir.py` busca cada noche en Hugging Face (densos ≤ 6 GB,
   MoE ≤ 20 GB) y cualquier .gguf que Edu deje en ~/models de la Dell entra a la cola.
 - Archivos ≤ 3.3 GB corren completos en GPU; más grandes se reparten GPU + RAM (más lentos).
-- Al resumirle a Edu: los 3 mejores por puntaje, su velocidad (gen t/s), si van en GPU o GPU+RAM, y en qué
+- Las pruebas van por suites (trabajo, instrucciones, contexto, agente, código, razonamiento, visión) y a cada
+  modelo le tocan según su ficha. No descartes un modelo por su puntaje general: mira su perfil por suite,
+  la ★ (su especialidad) y lo "no evaluado".
+- Al resumirle a Edu: los mejores por suite que le importe, su velocidad (gen t/s), si van en GPU o GPU+RAM, y en qué
   fallaron. Compara contra el modelo del servicio actual (marcado "servicio" en el panel).
 - No cambies el modelo del servicio `llama-server` ni borres modelos sin preguntarle a Edu.

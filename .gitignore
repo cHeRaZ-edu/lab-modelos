@@ -1,7 +1,7 @@
 # datos de cada máquina (no van al repo)
 cola.txt
 hechos.txt
-resultados.csv
+resultados*.csv
 bench.csv
 REPORTE.md
 lab.log

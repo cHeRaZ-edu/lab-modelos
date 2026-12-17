@@ -4,7 +4,7 @@ Laboratorio desatendido para probar modelos de lenguaje locales (GGUF / llama.cp
 Pensado para una Dell Inspiron 5577 con **GTX 1050 4 GB + 24 GB de RAM**, pero sirve en cualquier Linux con llama.cpp.
 
 - Cada noche (o cuando quieras) toma los modelos de la cola, los descarga, mide su velocidad y les corre
-  7 pruebas con calificación automática (sin otro LLM de juez).
+  suites de pruebas **según para qué está hecho cada modelo**, con calificación automática (sin otro LLM de juez).
 - Los candidatos llegan solos: búsqueda en Hugging Face, cualquier `.gguf` que dejes en `~/models`, o a mano.
 - Modelos de hasta 3.3 GB van completos a la GPU; los más grandes (MoE tipo 35B-A3B) se reparten GPU + RAM.
 - Panel web en el puerto **8090** para ver qué está probando, resultados, cola y hardware.
@@ -12,24 +12,32 @@ Pensado para una Dell Inspiron 5577 con **GTX 1050 4 GB + 24 GB de RAM**, pero s
   (p. ej. Bonsai 2 9B ← Qwen3.5-9B), tipo (chat, visión, código, agente…), licencia, arquitectura y parámetros.
   Un modelo que reprueba estas pruebas no es "malo": puede estar hecho para otra cosa (visión, audio, medicina).
 
-## Pruebas
+## Pruebas (por suites)
 
-| Tarea | Qué mide | Cómo se califica |
-|---|---|---|
-| `extraer_json` | Sacar datos de un correo de cotización | 7 campos exactos |
-| `contar_log` | Contar un log de nginx "a ojo" | números exactos |
-| `log_script` | Escribir el comando awk que cuenta el log | se ejecuta de verdad |
-| `php_fix` | Corregir una función PHP con bugs | 5 casos en `php` real |
-| `clasificar` | Clasificar 12 archivos por tipo | 12 aciertos |
-| `sql` | Consulta de requisiciones | se ejecuta en SQLite |
-| `tool_call` | Agente en 2 pasos (elegir herramienta, ruta, usar resultado) | 3 checks |
+Cada modelo hace las suites que le tocan según su ficha. El puntaje **general** es el promedio de sus suites
+(cada suite pesa igual). En el panel y en `REPORTE.md` se ve el perfil completo; ★ marca la suite que
+corresponde a lo que el modelo dice ser (visión, código, agente, razonamiento). Lo que estas pruebas no pueden
+medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en contra.
+
+| Suite | A quién | Pruebas | Cómo se califica |
+|---|---|---|---|
+| `trabajo` | todos los de chat | extraer JSON de un correo, contar un log de nginx, script awk, arreglar PHP, clasificar archivos, SQL, herramienta en 2 pasos | campos exactos / se ejecuta (php, sqlite, bash) |
+| `instrucciones` | todos | 3 viñetas con límite de palabras, JSON con formato exacto, correo formal de "usted" con última línea fija, traducción técnica | reglas verificables (estilo IFEval) |
+| `contexto` | todos | encontrar 1 error en un log de ~7k tokens; 3 datos escondidos en un reglamento largo | valores exactos |
+| `agente` | todos | investigar `/srv/app` simulado en varios pasos para hallar host/puerto de la BD; decir de dónde sale la contraseña sin inventarla | herramientas usadas + respuesta + honestidad |
+| `codigo` | todos | `slug()` en PHP, `agrupar()` en Python, bash de los 3 `.log` más grandes | se ejecutan con casos de prueba |
+| `razonamiento` | todos (piensa si su ficha dice "razonamiento") | tornillos (costo mínimo), día de la semana, orden de edades, divisibles entre 3 o 5 | respuesta exacta en la última línea |
+| `vision` | los que su ficha dice "visión" (el lab baja su `mmproj` solo) | factura, contar figuras, HUD de videojuego, gráfica de barras (`imagenes/`) | valores exactos |
+
+Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
 ## Archivos
 
 | Archivo | Qué hace |
 |---|---|
 | `lab.sh` | La corrida: cola → descarga → servidor → velocidad → pruebas → reporte |
-| `pruebas.py` | Las 7 pruebas contra un llama-server (API OpenAI) |
+| `pruebas.py` | Las suites de pruebas contra un llama-server (API OpenAI) |
+| `imagenes/` | Imágenes de la suite de visión (`generar.py` las rehace) |
 | `velocidad.py` | Mide prompt y generación (t/s) en el servidor |
 | `descubrir.py` | Busca GGUF nuevos en Hugging Face y los agrega a la cola |
 | `reporte.py` | Genera `REPORTE.md` y el resumen corto |

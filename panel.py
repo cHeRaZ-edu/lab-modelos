@@ -419,13 +419,20 @@ pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:10
 .t-razonamiento{background:#3d3118;color:#e3b341}.t-agente{background:#123a3a;color:#4fd1c5}.t-médico{background:#4a1d22;color:#ff8a8a}
 .t-imagen{background:#3a2342;color:#e18cf0}.t-endispositivo{background:#262b36;color:#8b93a7}
 #toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f6feb;padding:8px 14px;border-radius:6px;display:none;z-index:20}
+th.sel{color:var(--acc)}td.esp{background:rgba(255,200,60,.07)}.tag.ne{text-decoration:line-through;opacity:.7}
+.trow{white-space:normal;cursor:pointer;padding:7px 4px;border-bottom:1px solid #262b36}.trow:hover{background:#1d222c}
+select{background:#11151c;color:inherit;border:1px solid #2a303c;border-radius:6px;padding:3px 6px}
 </style></head><body>
 <header><h1>🧪 Lab de modelos · Dell GTX 1050</h1><span id="pill" class="pill off">…</span><span class="sp"></span>
 <button onclick="copiarResumen()">📋 Copiar resumen<span class="hide-m"> para Claude</span></button></header>
 <main>
  <section class="card"><h2>Ahora</h2><div id="ahora">cargando…</div></section>
  <section class="card"><h2>Hardware</h2><div id="hw"></div></section>
- <section class="card wide"><div class="row"><h2 style="margin:0">Ranking</h2><span class="sp"></span>
+ <section class="card wide"><div class="row"><h2 style="margin:0">Ranking</h2>
+  <label class="sm mut">Ordenar por <select id="orden" onchange="ordenar(this.value)"><option value="general">General</option>
+  <option value="trabajo">Trabajo</option><option value="instrucciones">Instrucciones</option><option value="contexto">Contexto largo</option>
+  <option value="agente">Agente</option><option value="codigo">Código</option><option value="razonamiento">Razonamiento</option>
+  <option value="vision">Visión</option></select></label><span class="sp"></span>
   <span class="mut sm">Clic en el nombre = ficha del modelo (para qué lo hicieron y de dónde viene)</span>
   <button onclick="accion('/api/fichas');toast('Actualizando fichas desde Hugging Face…',3000)">↻ Actualizar fichas</button></div>
   <div class="tw" id="ranking" style="margin-top:10px"></div></section>
@@ -447,8 +454,14 @@ pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:10
  <pre id="mTxt" style="margin-top:10px"></pre></div></div>
 <div id="toast"></div>
 <script>
-const T=["extraer_json","contar_log","log_script","php_fix","clasificar","sql","tool_call"];
-const TC={extraer_json:"json",contar_log:"contar",log_script:"script",php_fix:"php",clasificar:"clasif",sql:"sql",tool_call:"agente"};
+const S=["trabajo","instrucciones","contexto","agente","codigo","razonamiento","vision"];
+const SC={trabajo:"trabajo",instrucciones:"instruc.",contexto:"contexto",agente:"agente",codigo:"código",razonamiento:"razona",vision:"visión"};
+const SD={trabajo:"Las 7 de siempre: JSON, contar log, script, PHP, clasificar, SQL, herramienta",
+ instrucciones:"Seguir formato y reglas al pie de la letra (viñetas, JSON, correo formal, traducción)",
+ contexto:"Encontrar datos escondidos en ~7k tokens de texto",agente:"Investigar un servidor simulado en varios pasos y no inventar",
+ codigo:"Escribir código desde cero, ejecutado con casos de prueba",razonamiento:"Problemas con respuesta exacta (pensando si es modelo de razonamiento)",
+ vision:"Leer imágenes: factura, figuras, HUD de juego, gráfica"};
+let ORDEN="general";
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const dur=s=>{s=Math.max(0,s|0);const h=s/3600|0,m=(s%3600)/60|0,x=s%60;return (h?h+"h ":"")+(h||m?m+"m ":"")+x+"s"};
@@ -464,10 +477,11 @@ async function refrescar(){
  let h="";
  if(L.corriendo){
   const tar=(L.tarea||"").split(" ");
-  h+=`<div class="mut sm">Modelo ${L.idx||"?"} de ${L.total||"?"}</div>${barra((L.idx||1)-1+(L.fase==="pruebas"&&tar[0]?(+tar[0].split("/")[0]-1)/7:0),L.total||1)}
+  h+=`<div class="mut sm">Modelo ${L.idx||"?"} de ${L.total||"?"}</div>${barra((L.idx||1)-1+(L.fase==="pruebas"&&tar[0]?(+tar[0].split("/")[0]-1)/(+tar[0].split("/")[1]||1):0),L.total||1)}
    <div class="big">${esc(L.modelo||"…")}</div>
    <div class="kv" style="margin-top:8px"><span class="mut">Fase</span><span>${esc(L.fase||"")}</span>
-   ${L.fase==="pruebas"&&L.tarea?`<span class="mut">Tarea</span><span>${esc(tar[1]||"")} (${esc(tar[0]||"")})</span>`:""}
+   ${L.suites?`<span class="mut">Suites</span><span>${L.suites.split(",").map(x=>`<span class="tag">${esc(SC[x]||x)}</span>`).join(" ")}</span>`:""}
+   ${L.fase==="pruebas"&&L.tarea?`<span class="mut">Prueba</span><span>${esc((tar[1]||"").replace(":"," · "))} (${esc(tar[0]||"")})</span>`:""}
    <span class="mut">En este modelo</span><span>${L.inicio_modelo?dur(d.ahora-L.inicio_modelo):"-"}</span>
    <span class="mut">Corrida total</span><span>${L.inicio_corrida?dur(d.ahora-L.inicio_corrida):"-"}</span></div>
    <div class="row" style="margin-top:12px"><button class="d" onclick="accion('/api/detener','¿Detener la corrida y regresar el servicio?')">■ Detener</button></div>`;
@@ -484,27 +498,42 @@ async function refrescar(){
   <div class="sm mut">RAM ${(r.usada/1024).toFixed(1)} / ${(r.total/1024).toFixed(1)} GB</div>${barra(r.usada,r.total)}
   <div class="sm mut">Disco libre ${d.disco.libre_gb} de ${d.disco.total_gb} GB</div>${barra(d.disco.total_gb-d.disco.libre_gb,d.disco.total_gb)}
   <div class="kv sm" style="margin-top:6px"><span class="mut">Servicio :8080</span><span class="${d.servicio.activo?"ok":"warn"}">${d.servicio.activo?"activo":"detenido"} · ${esc(d.servicio.modelo)}</span></div>`;
- const R=d.ranking||[];
- $("ranking").innerHTML=R.length?`<table><tr><th>#</th><th>Modelo</th><th>Puntaje</th><th>Gen t/s</th><th>Prompt t/s</th><th>GB</th><th>Modo</th><th>VRAM</th><th>RAM MiB</th>${T.map(t=>`<th>${TC[t]}</th>`).join("")}<th>Tiempo</th><th></th></tr>`+
-  R.map((m,i)=>{const nm=m.modelo.replace(".gguf","");const serv=m.modelo===d.servicio.modelo;
-   const cel=T.map(t=>{const x=(m.tareas||{})[t];if(!x)return `<td class="c mut">·</td>`;
-    const p=x.p;const s=p===null?"—":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%";
-    return `<td class="c" title="${esc(x.detalle)}" onclick="verResp('${esc(m.modelo)}','${esc(m.modo)}','${t}')">${s}</td>`}).join("");
-   const tp=((m.ficha||{}).tipos||[]).map(t=>`<span class="tag t-${esc(t.replace(/ /g,""))}">${esc(t)}</span>`).join(" ");
-   return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
-    <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
-    <td class="n"><b class="${m.fallo_carga?"bad":m.prom>=80?"ok":m.prom>=60?"warn":"bad"}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>
-    <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td>${esc(m.modo_hw)}</td>
-    <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td>${cel}<td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
-    <td><button onclick="repetir('${esc(m.modelo)}')" title="Volver a probar">↻</button>
-    ${serv?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
-   <div class="mut sm" style="margin-top:6px">Clic en una celda para ver la respuesta del modelo. Pasa el mouse para ver el detalle.</div>`
-  :`<span class="mut">Todavía no hay resultados.</span>`;
+ pintarRanking();
  const P=d.pendientes;
  $("cola").innerHTML=P.length?P.map(p=>`<div><span><span class="tag">${p.origen==="carpeta"?"carpeta":"cola"}</span> ${esc(p.repo==="local"?"":p.repo+" · ")}<b>${esc(p.archivo)}</b>${(p.tipos||[]).filter(t=>t!=="chat").map(t=>` <span class="tag t-${esc(t.replace(/ /g,""))}">${esc(t)}</span>`).join("")}${p.extra?` <span class="mut sm">${esc(p.extra)}</span>`:""}</span>
   ${p.actual?'<span class="pill on">probando</span>':`<button class="d" onclick='quitar(${JSON.stringify({repo:p.repo,archivo:p.archivo}).replace(/'/g,"&#39;")})'>Quitar</button>`}</div>`).join(""):`<span class="mut">Vacía. Agrega abajo, busca candidatos o deja un .gguf en ~/models.</span>`;
  const lg=$("log");const abajo=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;lg.textContent=d.log.join("\n");if(abajo)lg.scrollTop=lg.scrollHeight;
 }
+function colorP(p){return p>=80?"ok":p>=60?"warn":"bad"}
+function pintarRanking(){
+ const d=ULT;if(!d)return;
+ const val=m=>m.fallo_carga?-1:ORDEN==="general"?m.prom:((m.suites||{})[ORDEN]??-1);
+ const R=[...(d.ranking||[])].sort((a,b)=>val(b)-val(a)||(+b.tg128||0)-(+a.tg128||0));
+ $("ranking").innerHTML=R.length?`<table><tr><th>#</th><th>Modelo</th><th>General</th>${S.map(s=>`<th title="${esc(SD[s])}" class="${ORDEN===s?"sel":""}">${SC[s]}</th>`).join("")}<th>Gen t/s</th><th>Prompt t/s</th><th>GB</th><th>Modo</th><th>VRAM</th><th>RAM MiB</th><th>Tiempo</th><th></th></tr>`+
+  R.map((m,i)=>{const nm=m.modelo.replace(".gguf","");const serv=m.modelo===d.servicio.modelo;
+   const cel=S.map(s=>{const v=(m.suites||{})[s];if(v===undefined)return `<td class="c mut" title="No le tocó esta suite">·</td>`;
+    const star=(m.especialidad||[]).includes(s);
+    return `<td class="c ${star?"esp":""}" title="${star?"Su especialidad según la ficha. ":""}Clic para ver las pruebas" onclick="verSuite('${esc(m.modelo)}','${s}')"><span class="${colorP(v)}">${star?"★":""}${Math.round(v)}%</span></td>`}).join("");
+   const tp=((m.ficha||{}).tipos||[]).map(t=>`<span class="tag t-${esc(t.replace(/ /g,""))}${(m.no_evaluado||[]).includes(t)?" ne":""}" ${(m.no_evaluado||[]).includes(t)?'title="No evaluado: estas pruebas no miden esto"':""}>${esc(t)}</span>`).join(" ");
+   return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
+    <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
+    <td class="n"><b class="${m.fallo_carga?"bad":colorP(m.prom)}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>${cel}
+    <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td>${esc(m.modo_hw)}</td>
+    <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td><td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
+    <td><button onclick="repetir('${esc(m.modelo)}')" title="Volver a probar">↻</button>
+    ${serv?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
+   <div class="mut sm" style="margin-top:6px">General = promedio de las suites que hizo. ★ = lo que su ficha dice que es su especialidad. Tipos tachados = no evaluado (no se puede medir aquí, no cuenta en contra). Clic en un % para ver cada prueba y la respuesta.</div>`
+  :`<span class="mut">Todavía no hay resultados.</span>`;
+}
+function ordenar(v){ORDEN=v;pintarRanking()}
+function verSuite(m,s){const r=(ULT.ranking||[]).find(x=>x.modelo===m);if(!r)return;
+ $("mTit").textContent=m.replace(".gguf","")+" · "+SC[s]+" "+Math.round(r.suites[s])+"%";
+ const ts=Object.entries(r.tareas||{}).filter(([t,x])=>x.suite===s);
+ $("mTxt").innerHTML=`<div class="mut" style="margin-bottom:8px">${esc(SD[s])}</div>`+ts.map(([t,x])=>{const p=x.p;
+  const e=p===null?"—":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%";
+  return `<div class="trow" onclick="verResp('${esc(m)}','${esc(r.modo)}','${esc(t)}')"><b style="min-width:3.5em;display:inline-block">${e}</b> <b>${esc(t)}</b> <span class="mut">${esc(x.detalle)} · ${Math.round(x.seg)}s</span></div>`}).join("")+
+  `<div class="mut sm" style="margin-top:8px">Clic en una prueba para ver lo que contestó el modelo.</div>`;
+ $("modal").style.display="flex"}
 async function accion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,5000)}}
 async function quitar(it){if(!confirm("¿Quitar "+it.archivo+" de la cola?"))return;try{await api("/api/cola/quitar",it);toast("Quitado");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
 async function repetir(m){if(!confirm("¿Volver a probar "+m+" en la próxima corrida?"))return;try{await api("/api/repetir",{modelo:m});toast("Agregado a la cola");refrescar()}catch(e){toast("Error: "+e.message,5000)}}

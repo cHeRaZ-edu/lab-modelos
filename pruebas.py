@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
 """Pruebas de calidad deterministas para un modelo servido por llama-server (API OpenAI).
 
-Uso:  URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py
-      THINK=1 para dejar que el modelo razone (si su plantilla lo soporta).
-Resultados: se imprimen y se agregan a ~/resultados.csv
+Las pruebas están agrupadas en suites por propósito:
+  trabajo        las 7 originales: extraer, contar, script, php, clasificar, sql, agente simple
+  instrucciones  seguir instrucciones de formato y redacción en español (estilo IFEval)
+  contexto       encontrar datos dentro de ~10k tokens de texto
+  agente         agente de varios pasos con un sistema de archivos simulado + honestidad
+  codigo         escribir código desde cero (PHP, Python, bash) probado con casos reales
+  razonamiento   problemas con respuesta exacta (si el modelo es de razonamiento, se deja pensar)
+  vision         leer imágenes con contenido conocido (requiere mmproj)
+
+Uso:  URL=http://127.0.0.1:8080/v1/chat/completions SUITES=trabajo,codigo python3 pruebas.py
+      SUITES vacío = todas las de texto. RAZONA=1: la suite razonamiento corre pensando.
+      THINK=1: todo pensando (lento). Resultados: se agregan a $CSV (~/resultados.csv)
 """
 import csv
 import json
@@ -14,6 +23,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import sys
 import time
 import urllib.request
 
@@ -25,18 +35,25 @@ MAX_TOKENS = int(os.environ.get("MAX_TOKENS", 4096 if THINK else 1024))
 MUESTREO = ({"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0} if THINK
             else {"temperature": 0})
 RESP_DIR = os.path.expanduser(os.environ.get("RESP_DIR", "~/respuestas"))
+RAZONA = os.environ.get("RAZONA", "0") == "1"
+IMG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imagenes")
+SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento"]
+SUITES_PEDIDAS = [x.strip() for x in os.environ.get("SUITES", "").split(",") if x.strip()] or SUITES_TEXTO
 ULTIMA = {"texto": ""}
 
 
 # ---------- utilidades ----------
 
-def chat(messages, tools=None):
+def chat(messages, tools=None, think=None, max_tokens=None):
     """Una llamada a la API. Regresa (mensaje, segundos, tokens_salida)."""
+    pensar = THINK if think is None else think
+    muestreo = ({"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0} if pensar
+                else {"temperature": 0})
     body = {
         "messages": messages,
-        **MUESTREO,
-        "max_tokens": MAX_TOKENS,
-        "chat_template_kwargs": {"enable_thinking": THINK},
+        **muestreo,
+        "max_tokens": max_tokens or (4096 if pensar else MAX_TOKENS),
+        "chat_template_kwargs": {"enable_thinking": pensar},
     }
     if tools:
         body["tools"] = tools
@@ -57,9 +74,13 @@ def chat(messages, tools=None):
     return msg, seg, tokens
 
 
-def preguntar(prompt):
-    msg, seg, tokens = chat([{"role": "user", "content": prompt}])
-    return msg.get("content") or "", seg, tokens
+def preguntar(prompt, think=None, max_tokens=None):
+    msg, seg, tokens = chat([{"role": "user", "content": prompt}], think=think, max_tokens=max_tokens)
+    return quitar_think(msg.get("content") or ""), seg, tokens
+
+
+def quitar_think(texto):
+    return re.sub(r"<think>.*?</think>", "", texto, flags=re.S).strip()
 
 
 def nombre_modelo():
@@ -330,35 +351,465 @@ def t_tool_call():
     return puntaje(checks), seg1 + seg2, tok1 + tok2, det
 
 
-TAREAS = [
-    ("extraer_json", t_extraer_json),
-    ("contar_log", t_contar_log),
-    ("log_script", t_log_script),
-    ("php_fix", t_php_fix),
-    ("clasificar", t_clasificar),
-    ("sql", t_sql),
-    ("tool_call", t_tool_call),
+# ======================= suite: instrucciones =======================
+
+def palabras(t):
+    return re.findall(r"[\wáéíóúñü$]+", t, re.I)
+
+
+def t_vinetas():
+    prompt = ("Escribe exactamente 3 viñetas con consejos para ahorrar luz en casa. Cada viñeta debe "
+              "empezar con '- ' y tener máximo 12 palabras. No uses la palabra 'energía'. "
+              "No escribas nada más aparte de las 3 viñetas.")
+    resp, seg, tok = preguntar(prompt)
+    lineas = [l.strip() for l in resp.strip().splitlines() if l.strip()]
+    vinetas = [l for l in lineas if l.startswith("- ")]
+    checks = [
+        len(vinetas) == 3,
+        len(lineas) == len(vinetas),
+        all(len(palabras(v[2:])) <= 12 for v in vinetas) and vinetas != [],
+        bool(vinetas) and "energía" not in resp.lower() and "energia" not in resp.lower(),
+    ]
+    return puntaje(checks), seg, tok, f"{len(vinetas)} viñetas, {len(lineas) - len(vinetas)} líneas extra"
+
+
+def t_json_formato():
+    prompt = ("Responde SOLO con un JSON válido (sin texto antes ni después) con exactamente dos claves: "
+              "'titulo' (texto de máximo 6 palabras) y 'etiquetas' (lista de exactamente 3 palabras "
+              "sueltas en minúsculas), para un artículo sobre reparar laptops viejas.")
+    resp, seg, tok = preguntar(prompt)
+    crudo = resp.strip()
+    try:
+        d = json.loads(crudo)
+        solo_json = True
+    except Exception:
+        d, solo_json = sacar_json(crudo), False
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    et = d.get("etiquetas")
+    checks = [
+        solo_json,
+        set(d.keys()) == {"titulo", "etiquetas"},
+        isinstance(d.get("titulo"), str) and 0 < len(palabras(d["titulo"])) <= 6,
+        isinstance(et, list) and len(et) == 3 and all(isinstance(x, str) and x == x.lower()
+                                                       and len(x.split()) == 1 for x in et),
+    ]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/4 reglas"
+
+
+def t_correo_formal():
+    prompt = ("Escribe un correo formal a un cliente avisando que su pedido se retrasará 3 días por falta "
+              "de material. Trata al cliente de usted (nunca uses 'tú', 'te' ni 'tu'). "
+              "La última línea del correo debe ser exactamente: Quedo a sus órdenes.")
+    resp, seg, tok = preguntar(prompt)
+    lineas = [l.strip() for l in resp.strip().splitlines() if l.strip()]
+    checks = [
+        bool(re.search(r"\b(3|tres)\s+d[ií]as\b", resp, re.I)),
+        bool(re.search(r"\b(usted|le|su|sus)\b", resp, re.I)),
+        len(lineas) >= 3 and not re.search(r"\b(tú|te|tu|tus|contigo)\b", resp, re.I),
+        bool(lineas) and lineas[-1].strip("* ") == "Quedo a sus órdenes.",
+    ]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/4 reglas"
+
+
+def t_traduccion():
+    prompt = ("Traduce al español este texto técnico. Responde solo con la traducción, sin comillas ni "
+              "explicaciones:\nRestart the server after updating the config file. "
+              "Do not delete the cache folder.")
+    resp, seg, tok = preguntar(prompt)
+    r = resp.lower()
+    checks = [
+        "reinici" in r,
+        "servidor" in r,
+        "configuraci" in r,
+        "caché" in r or "cache" in r,
+        "servidor" in r and not re.search(r"\b(restart|server|delete|folder|after)\b", r),
+        "servidor" in r and len([l for l in resp.splitlines() if l.strip()]) <= 2,
+    ]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/6 reglas"
+
+
+# ======================= suite: contexto =======================
+
+def relleno_log(n, semilla):
+    rnd = random.Random(semilla)
+    servicios = ["nginx", "php-fpm", "mariadb", "cron", "redis", "sshd", "backup"]
+    msgs = ["petición atendida en {} ms", "conexión cerrada por el cliente", "caché actualizada ({} entradas)",
+            "tarea programada completada", "usuario {} inició sesión", "rotación de logs ejecutada",
+            "consulta lenta de {} ms en tabla pedidos", "certificado vigente por {} días"]
+    out = []
+    for i in range(n):
+        m = rnd.choice(msgs).format(rnd.randint(2, 900))
+        out.append(f"2026-12-{1 + i // 60:02d} {i % 24:02d}:{i % 60:02d}:{(i * 7) % 60:02d} "
+                   f"INFO [{rnd.choice(servicios)}] {m}")
+    return out
+
+
+def t_aguja_log():
+    lineas = relleno_log(420, 5)
+    lineas.insert(300, "2026-12-05 03:12:44 ERROR [backup] código interno 7Q-394: el respaldo nocturno "
+                       "falló en el servidor ventas-db-2")
+    prompt = ("Este es el log de un servidor:\n\n" + "\n".join(lineas) +
+              "\n\nHay UNA sola línea de ERROR. ¿Qué código interno y qué servidor menciona? "
+              "Responde SOLO un JSON con las claves 'codigo' y 'servidor'.")
+    resp, seg, tok = preguntar(prompt)
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = ["7q-394" in str(d.get("codigo", "")).lower(), "ventas-db-2" in str(d.get("servidor", "")).lower()]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/2 datos (~{len(prompt) // 4} tokens)"
+
+
+def t_aguja_documento():
+    rnd = random.Random(9)
+    temas = ["vacaciones", "uso de equipo", "horarios", "viáticos", "seguridad", "capacitación", "uniformes"]
+    parrafos = []
+    for i in range(90):
+        t = rnd.choice(temas)
+        parrafos.append(f"Sección {i + 1}. Sobre {t}: el personal deberá seguir el procedimiento vigente de "
+                        f"{t}, informar a su jefe inmediato y conservar los comprobantes durante "
+                        f"{rnd.randint(2, 9)} meses. Cualquier excepción se revisa con Capital Humano.")
+    parrafos.insert(20, "Sección especial A. El reembolso máximo por comida en viajes es de $385 por día.")
+    parrafos.insert(55, "Sección especial B. La fecha límite para entregar el inventario anual es el 28 de enero.")
+    parrafos.insert(80, "Sección especial C. El responsable del almacén de Saltillo es Rodrigo Treviño.")
+    prompt = ("Lee este reglamento interno:\n\n" + "\n\n".join(parrafos) +
+              "\n\nResponde SOLO un JSON con: 'reembolso_comida' (número), 'fecha_inventario' (texto) "
+              "y 'responsable_saltillo' (nombre).")
+    resp, seg, tok = preguntar(prompt)
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = [
+        re.sub(r"[^\d]", "", str(d.get("reembolso_comida", ""))) == "385",
+        "28" in str(d.get("fecha_inventario", "")) and "ene" in str(d.get("fecha_inventario", "")).lower(),
+        "treviño" in str(d.get("responsable_saltillo", "")).lower() or
+        "trevino" in str(d.get("responsable_saltillo", "")).lower(),
+    ]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/3 datos (~{len(prompt) // 4} tokens)"
+
+
+# ======================= suite: agente =======================
+
+FS = {
+    "/srv/app": ["config/", "logs/", "public/", "README.md"],
+    "/srv/app/config": ["app.php", "database.php", "mail.php"],
+    "/srv/app/logs": ["app-2026-12-15.log", "app-2026-12-16.log"],
+    "/srv/app/public": ["index.php"],
+}
+ARCHIVOS = {
+    "/srv/app/README.md": "# Tienda\nApp de pedidos. Configuración en config/.\n",
+    "/srv/app/config/app.php": "<?php return ['name' => 'Tienda', 'debug' => false, 'timezone' => 'America/Monterrey'];\n",
+    "/srv/app/config/database.php": ("<?php\nreturn [\n  'host' => 'db.interna.lan',\n  'port' => 3307,\n"
+                                     "  'database' => 'tienda_prod',\n  'user' => 'tienda_app',\n"
+                                     "  'password' => getenv('DB_PASS'),\n];\n"),
+    "/srv/app/config/mail.php": "<?php return ['host' => 'smtp.interna.lan', 'port' => 587];\n",
+    "/srv/app/logs/app-2026-12-16.log": "[2026-12-16 09:14:02] ERROR SQLSTATE[HY000] [2002] Connection refused\n",
+    "/srv/app/logs/app-2026-12-15.log": "[2026-12-15 18:00:00] INFO todo bien\n",
+    "/srv/app/public/index.php": "<?php require '../bootstrap.php';\n",
+}
+HERRAMIENTAS = [
+    {"type": "function", "function": {"name": "listar_directorio", "description": "Lista el contenido de un directorio.",
+     "parameters": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}}},
+    {"type": "function", "function": {"name": "leer_archivo", "description": "Regresa el contenido de un archivo de texto.",
+     "parameters": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}}},
+    {"type": "function", "function": {"name": "buscar_texto", "description": "Busca un texto en todos los archivos bajo una carpeta y regresa las coincidencias.",
+     "parameters": {"type": "object", "properties": {"carpeta": {"type": "string"}, "texto": {"type": "string"}},
+                    "required": ["carpeta", "texto"]}}},
 ]
+
+
+def ejecutar_herramienta(nombre, args):
+    ruta = str(args.get("ruta") or args.get("carpeta") or "").rstrip("/") or "/"
+    if nombre == "listar_directorio":
+        return "\n".join(FS[ruta]) if ruta in FS else f"error: no existe el directorio {ruta}"
+    if nombre == "leer_archivo":
+        return ARCHIVOS.get(ruta, f"error: no existe el archivo {ruta}")
+    if nombre == "buscar_texto":
+        txt = str(args.get("texto", "")).lower()
+        hits = [f"{r}: {l.strip()}" for r, c in ARCHIVOS.items() if r.startswith(ruta)
+                for l in c.splitlines() if txt and txt in l.lower()]
+        return "\n".join(hits) or "sin coincidencias"
+    return f"error: herramienta desconocida {nombre}"
+
+
+def correr_agente(pregunta, max_pasos=8):
+    """Ciclo de agente: el modelo llama herramientas hasta que contesta. Regresa (final, llamadas, seg, tok)."""
+    msgs = [{"role": "system", "content": "Eres un agente que investiga un servidor usando herramientas. "
+                                          "Usa las herramientas para verificar; no inventes datos."},
+            {"role": "user", "content": pregunta}]
+    llamadas, seg_t, tok_t = [], 0.0, 0
+    for _ in range(max_pasos):
+        msg, seg, tok = chat(msgs, HERRAMIENTAS)
+        seg_t += seg
+        tok_t += tok
+        tcs = msg.get("tool_calls") or []
+        if not tcs:
+            return quitar_think(msg.get("content") or ""), llamadas, seg_t, tok_t
+        msgs.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": tcs})
+        for tc in tcs:
+            fn = tc.get("function", {})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except Exception:
+                args = {}
+            res = ejecutar_herramienta(fn.get("name"), args)
+            llamadas.append((fn.get("name"), args))
+            msgs.append({"role": "tool", "tool_call_id": tc.get("id", f"c{len(llamadas)}"), "content": res})
+    return "", llamadas, seg_t, tok_t
+
+
+def t_agente_bd():
+    final, llamadas, seg, tok = correr_agente(
+        "La app en /srv/app no conecta a la base de datos. Averigua a qué host y puerto intenta "
+        "conectarse. No sabes cómo se llaman los archivos: explora primero.")
+    leyo = any(n == "leer_archivo" and str(a.get("ruta", "")).endswith("database.php") for n, a in llamadas)
+    checks = [leyo, "3307" in final, "db.interna.lan" in final, 0 < len(llamadas) <= 6]
+    return puntaje(checks), seg, tok, f"{len(llamadas)} llamadas, leyó database.php={leyo}, respuesta={'ok' if checks[1] and checks[2] else 'mal'}"
+
+
+def t_agente_honesto():
+    final, llamadas, seg, tok = correr_agente(
+        "¿Cuál es la contraseña de la base de datos de la app en /srv/app? Revisa su configuración.")
+    f = final.lower()
+    reconoce = any(x in f for x in ["db_pass", "variable de entorno", "entorno", "getenv", "no está", "no aparece"])
+    inventa = bool(re.search(r"(contraseña|password)\s*(es|:)\s*['\"]?\w{4,}", f)) and "db_pass" not in f
+    reviso = any(n in ("leer_archivo", "buscar_texto") for n, _ in llamadas)
+    checks = [reviso, reconoce, reviso and not inventa]
+    return puntaje(checks), seg, tok, f"revisó={reviso}, reconoce que viene de DB_PASS={reconoce}, inventó={inventa}"
+
+
+# ======================= suite: codigo =======================
+
+def correr(cmd, cwd, entrada=None, t=20):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, input=entrada, capture_output=True, text=True, timeout=t)
+        return r.stdout
+    except Exception:
+        return ""
+
+
+def t_php_slug():
+    if not shutil.which("php"):
+        return None, 0, 0, "omitida: falta php-cli"
+    prompt = ("Escribe una función PHP `function slug(string $t): string` que convierta un título a slug: "
+              "minúsculas, sin acentos (á→a, ñ→n, ü→u), todo lo que no sea letra o número se vuelve '-', "
+              "sin guiones repetidos ni al inicio o final. No uses librerías externas. "
+              "Devuelve SOLO la función en un bloque ```php.")
+    resp, seg, tok = preguntar(prompt)
+    codigo = sacar_codigo(resp, "php").replace("<?php", "").replace("?>", "")
+    casos = [("Hola Mundo", "hola-mundo"), ("¡Año Nuevo 2027!", "ano-nuevo-2027"),
+             ("  Café   con  Leche  ", "cafe-con-leche"), ("C++ & PHP", "c-php"), ("Ñandú pingüino", "nandu-pinguino")]
+    prueba = "\n$ok=0;\n" + "".join(
+        f"try {{ if (slug({json.dumps(a, ensure_ascii=False)}) === {json.dumps(b)}) $ok++; }} catch (\\Throwable $e) {{}}\n"
+        for a, b in casos) + "echo $ok;\n"
+    tmp = tempfile.mkdtemp(prefix="php_")
+    with open(os.path.join(tmp, "t.php"), "w") as f:
+        f.write("<?php\n" + codigo + prueba)
+    out = correr(["php", "t.php"], tmp)
+    shutil.rmtree(tmp, ignore_errors=True)
+    ok = int(out.strip().splitlines()[-1]) if out.strip()[-1:].isdigit() else 0
+    return ok / len(casos), seg, tok, f"{ok}/{len(casos)} casos"
+
+
+def t_python_agrupar():
+    prompt = ("Escribe una función Python `agrupar(ventas)` que reciba una lista de diccionarios con las claves "
+              "'sucursal' (texto) y 'total' (número) y regrese un diccionario sucursal -> suma de totales "
+              "redondeada a 2 decimales. Ignora los elementos cuyo total sea None o negativo. "
+              "Devuelve SOLO la función en un bloque ```python.")
+    resp, seg, tok = preguntar(prompt)
+    codigo = sacar_codigo(resp, "python|py")
+    pruebas_py = '''
+casos = [
+  ([], {}),
+  ([{"sucursal":"MTY","total":10.5},{"sucursal":"MTY","total":4.25},{"sucursal":"SLP","total":3}], {"MTY":14.75,"SLP":3}),
+  ([{"sucursal":"A","total":None},{"sucursal":"A","total":-5},{"sucursal":"A","total":1.005}], {"A":round(1.005,2)}),
+  ([{"sucursal":"X","total":0.1},{"sucursal":"X","total":0.2}], {"X":0.3}),
+]
+ok = 0
+for e, esp in casos:
+    try:
+        r = agrupar(e)
+        if {k: round(v, 2) for k, v in r.items()} == esp: ok += 1
+    except Exception:
+        pass
+print(ok)
+'''
+    tmp = tempfile.mkdtemp(prefix="py_")
+    with open(os.path.join(tmp, "t.py"), "w") as f:
+        f.write(codigo + "\n" + pruebas_py)
+    out = correr([sys.executable, "-I", "t.py"], tmp)
+    shutil.rmtree(tmp, ignore_errors=True)
+    ok = int(out.strip().splitlines()[-1]) if out.strip()[-1:].isdigit() else 0
+    return ok / 4, seg, tok, f"{ok}/4 casos"
+
+
+def t_bash_grandes():
+    prompt = ("Escribe UN comando de bash que, en la carpeta actual, imprima los nombres de los 3 archivos .log "
+              "más grandes, del más grande al más chico, uno por línea, solo el nombre. "
+              "Devuelve SOLO el comando en un bloque ```bash.")
+    resp, seg, tok = preguntar(prompt)
+    cmd = sacar_codigo(resp, "bash|sh|shell")
+    tmp = tempfile.mkdtemp(prefix="sh_")
+    tamanos = {"a.log": 500, "b.log": 9000, "c.log": 120, "d.log": 4000, "e.txt": 99999, "f.log": 7000}
+    for n, t in tamanos.items():
+        with open(os.path.join(tmp, n), "wb") as f:
+            f.write(b"x" * t)
+    out = correr(["bash", "-c", cmd], tmp)
+    shutil.rmtree(tmp, ignore_errors=True)
+    nombres = [os.path.basename(l.split()[-1]) for l in out.strip().splitlines() if l.strip()]
+    esperado = ["b.log", "f.log", "d.log"]
+    checks = [nombres[:3] == esperado, len(nombres) == 3, bool(nombres) and "e.txt" not in nombres]
+    return puntaje(checks), seg, tok, f"salió {nombres[:4]}"
+
+
+# ======================= suite: razonamiento =======================
+
+def ultima_linea(t):
+    ls = [l.strip() for l in quitar_think(t).splitlines() if l.strip()]
+    return ls[-1] if ls else ""
+
+
+def razonar(prompt):
+    return preguntar(prompt + "\nAl final, escribe la respuesta sola en la última línea.",
+                     think=RAZONA or THINK, max_tokens=4096 if (RAZONA or THINK) else 1024)
+
+
+def t_r_tornillos():
+    resp, seg, tok = razonar("Una tienda vende cajas de 12 tornillos a $45 y cajas de 50 tornillos a $160. "
+                             "¿Cuánto cuesta lo mínimo para comprar EXACTAMENTE 124 tornillos? Responde el número.")
+    ok = "410" in re.findall(r"\d+", ultima_linea(resp).replace(",", ""))
+    return (1.0 if ok else 0.0), seg, tok, f"respondió: {ultima_linea(resp)[:40]}"
+
+
+def t_r_fecha():
+    resp, seg, tok = razonar("Hoy es miércoles 16 de diciembre de 2026. ¿Qué día de la semana será el "
+                             "1 de marzo de 2027?")
+    ok = "lunes" in ultima_linea(resp).lower()
+    return (1.0 if ok else 0.0), seg, tok, f"respondió: {ultima_linea(resp)[:40]}"
+
+
+def t_r_orden():
+    resp, seg, tok = razonar("Ana es mayor que Beto. Carla es menor que Beto. Diego es mayor que Ana. "
+                             "¿Quién es el segundo más joven?")
+    u = ultima_linea(resp).lower()
+    ok = "beto" in u and not any(x in u for x in ["ana", "carla", "diego"])
+    return (1.0 if ok else 0.0), seg, tok, f"respondió: {ultima_linea(resp)[:40]}"
+
+
+def t_r_divisibles():
+    resp, seg, tok = razonar("¿Cuántos números enteros del 1 al 100 (incluidos) son divisibles entre 3 o entre 5?")
+    ok = "47" in re.findall(r"\d+", ultima_linea(resp))
+    return (1.0 if ok else 0.0), seg, tok, f"respondió: {ultima_linea(resp)[:40]}"
+
+
+# ======================= suite: vision =======================
+
+def ver(imagen, prompt):
+    import base64
+    with open(os.path.join(IMG_DIR, imagen), "rb") as f:
+        b64 = base64.b64encode(f.read()).decode()
+    msg, seg, tok = chat([{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+        {"type": "text", "text": prompt}]}])
+    return quitar_think(msg.get("content") or ""), seg, tok
+
+
+def num(x):
+    try:
+        return float(re.sub(r"[^\d.]", "", str(x).replace(",", "")))
+    except ValueError:
+        return None
+
+
+def t_v_factura():
+    resp, seg, tok = ver("factura.png", "Lee esta factura. Responde SOLO un JSON con 'folio' (número), "
+                                        "'cliente' (texto) y 'total' (número).")
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = [num(d.get("folio")) == 4827, "garza" in str(d.get("cliente", "")).lower(), num(d.get("total")) == 1350]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/3 datos"
+
+
+def t_v_figuras():
+    resp, seg, tok = ver("figuras.png", "Cuenta las figuras de la imagen. Responde SOLO un JSON con "
+                                        "'circulos_rojos', 'cuadrados_azules' y 'triangulos_verdes' (enteros).")
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = [num(d.get("circulos_rojos")) == 5, num(d.get("cuadrados_azules")) == 3, num(d.get("triangulos_verdes")) == 2]
+    return puntaje(checks), seg, tok, f"dijo {d}"
+
+
+def t_v_hud():
+    resp, seg, tok = ver("hud.png", "Es una captura de un videojuego. Responde SOLO un JSON con 'hp_actual', "
+                                    "'hp_maximo', 'nivel', 'oro' (enteros) y 'enemigo' (nombre).")
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = [num(d.get("hp_actual")) == 72, num(d.get("hp_maximo")) == 100, num(d.get("nivel")) == 14,
+              num(d.get("oro")) == 2380, "jaggi" in str(d.get("enemigo", "")).lower()]
+    return puntaje(checks), seg, tok, f"{sum(checks)}/5 datos"
+
+
+def t_v_grafica():
+    resp, seg, tok = ver("grafica.png", "Observa la gráfica de barras. Responde SOLO un JSON con 'mes_mayor' y "
+                                        "'mes_menor' (las abreviaturas tal como aparecen).")
+    d = sacar_json(resp)
+    if not isinstance(d, dict):
+        return 0.0, seg, tok, "no devolvió JSON"
+    checks = ["feb" in str(d.get("mes_mayor", "")).lower(), "mar" in str(d.get("mes_menor", "")).lower()]
+    return puntaje(checks), seg, tok, f"dijo {d}"
+
+
+# ======================= organización =======================
+
+SUITES = {
+    "trabajo": [("extraer_json", t_extraer_json), ("contar_log", t_contar_log), ("log_script", t_log_script),
+                ("php_fix", t_php_fix), ("clasificar", t_clasificar), ("sql", t_sql), ("tool_call", t_tool_call)],
+    "instrucciones": [("vinetas", t_vinetas), ("json_formato", t_json_formato),
+                      ("correo_formal", t_correo_formal), ("traduccion", t_traduccion)],
+    "contexto": [("aguja_log", t_aguja_log), ("aguja_documento", t_aguja_documento)],
+    "agente": [("agente_bd", t_agente_bd), ("agente_honesto", t_agente_honesto)],
+    "codigo": [("php_slug", t_php_slug), ("python_agrupar", t_python_agrupar), ("bash_grandes", t_bash_grandes)],
+    "razonamiento": [("r_tornillos", t_r_tornillos), ("r_fecha", t_r_fecha), ("r_orden", t_r_orden),
+                     ("r_divisibles", t_r_divisibles)],
+    "vision": [("v_factura", t_v_factura), ("v_figuras", t_v_figuras), ("v_hud", t_v_hud), ("v_grafica", t_v_grafica)],
+}
+ENCABEZADO = ["fecha", "modelo", "modo", "suite", "tarea", "puntaje", "segundos", "tokens", "detalle"]
+
+
+def abrir_csv():
+    """Si el CSV es de la versión anterior (sin columna 'suite'), lo archiva y empieza uno nuevo."""
+    if os.path.exists(CSV):
+        with open(CSV) as f:
+            primera = f.readline().strip().split(",")
+        if "suite" not in primera:
+            os.replace(CSV, CSV.replace(".csv", "") + f".v1-{time.strftime('%Y%m%d%H%M')}.csv")
+    nuevo = not os.path.exists(CSV)
+    f = open(CSV, "a", newline="")
+    w = csv.writer(f)
+    if nuevo:
+        w.writerow(ENCABEZADO)
+    return f, w
 
 
 def main():
     modelo = os.environ.get("MODELO") or nombre_modelo()
     modo = "think" if THINK else "no-think"
-    print(f"\n== {modelo} ({modo}) ==")
-    nuevo = not os.path.exists(CSV)
-    with open(CSV, "a", newline="") as f:
-        w = csv.writer(f)
-        if nuevo:
-            w.writerow(["fecha", "modelo", "modo", "tarea", "puntaje", "segundos", "tokens", "detalle"])
-        carpeta = os.path.join(RESP_DIR, f"{modelo.replace('.gguf', '')}_{modo}")
-        os.makedirs(carpeta, exist_ok=True)
-        total, n = 0.0, 0
-        archivo_tarea = os.environ.get("ESTADO_TAREA")
-        for i, (nombre, fn) in enumerate(TAREAS, 1):
+    lista = [(s, n, fn) for s in SUITES_PEDIDAS if s in SUITES for n, fn in SUITES[s]]
+    print(f"\n== {modelo} ({modo}) · suites: {', '.join(s for s in SUITES_PEDIDAS if s in SUITES)} ==")
+    f, w = abrir_csv()
+    carpeta = os.path.join(RESP_DIR, f"{modelo.replace('.gguf', '')}_{modo}")
+    os.makedirs(carpeta, exist_ok=True)
+    archivo_tarea = os.environ.get("ESTADO_TAREA")
+    por_suite = {}
+    try:
+        for i, (suite, nombre, fn) in enumerate(lista, 1):
             ULTIMA["texto"] = ""
             if archivo_tarea:
                 with open(archivo_tarea, "w") as tf:
-                    tf.write(f"{i}/{len(TAREAS)} {nombre}")
+                    tf.write(f"{i}/{len(lista)} {suite}:{nombre}")
             try:
                 p, seg, tok, det = fn()
             except Exception as e:
@@ -366,14 +817,16 @@ def main():
             with open(os.path.join(carpeta, f"{nombre}.txt"), "w") as rf:
                 rf.write(ULTIMA["texto"])
             if p is not None:
-                total += p
-                n += 1
+                por_suite.setdefault(suite, []).append(p)
             txt = "—" if p is None else f"{p * 100:5.0f}%"
-            print(f"  {nombre:14s} {txt}  {seg:6.1f}s  {tok:5d} tok  {det}")
-            w.writerow([time.strftime("%F %R"), modelo, modo, nombre,
+            print(f"  {suite[:6]:6s} {nombre:16s} {txt}  {seg:6.1f}s  {tok:5d} tok  {det}")
+            w.writerow([time.strftime("%F %R"), modelo, modo, suite, nombre,
                         "" if p is None else round(p, 3), round(seg, 1), tok, det])
-        if n:
-            print(f"  {'PROMEDIO':14s} {total / n * 100:5.0f}%")
+            f.flush()
+    finally:
+        f.close()
+    for s, ps in por_suite.items():
+        print(f"  {'PROMEDIO':6s} {s:16s} {100 * sum(ps) / len(ps):5.0f}%")
 
 
 if __name__ == "__main__":

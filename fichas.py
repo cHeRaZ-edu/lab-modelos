@@ -174,6 +174,36 @@ def ficha(repo):
     }
 
 
+SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento"]
+# tipos que estas pruebas NO pueden medir: se marcan "no evaluado" en vez de descartar el modelo
+NO_EVALUABLE = ["audio", "médico", "imagen", "embeddings", "matemáticas"]
+ESPECIALIDAD = {"visión": "vision", "código": "codigo", "razonamiento": "razonamiento",
+                "agente": "agente", "matemáticas": "razonamiento"}
+
+
+def suites_para(tipos):
+    """Qué suites le tocan a un modelo según su ficha. Todo modelo de chat hace las de texto."""
+    tipos = tipos or ["chat"]
+    suites = list(SUITES_TEXTO) if "chat" in tipos else []
+    if "visión" in tipos:
+        suites.append("vision")
+    return suites
+
+
+def ficha_de_repo(repo):
+    """La ficha guardada o, si no hay, la pide en el momento (sin fallar si no hay red)."""
+    d = leer_fichas()
+    if repo in d["por_repo"]:
+        return d["por_repo"][repo]
+    try:
+        f = ficha(repo)
+        d["por_repo"][repo] = f
+        guardar(d)
+        return f
+    except Exception:
+        return {}
+
+
 def leer_fichas():
     try:
         with open(FICHAS) as f:
@@ -230,6 +260,12 @@ def actualizar_mapa(d):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["--suites"]:
+        # uso en lab.sh:  read -r SUITES RAZONA < <(fichas.py --suites REPO)
+        tipos = ficha_de_repo(args[1]).get("tipos") if len(args) > 1 and "/" in args[1] else None
+        tipos = tipos or ["chat"]
+        print(",".join(suites_para(tipos)) or "trabajo", 1 if "razonamiento" in tipos else 0)
+        return
     if args and "/" in args[0]:
         print(json.dumps(ficha(args[0]), ensure_ascii=False, indent=1))
         return
