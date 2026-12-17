@@ -6,10 +6,14 @@ set -euo pipefail
 U="${SUDO_USER:?Córrelo con sudo desde tu usuario, no como root directo}"
 H="$(getent passwd "$U" | cut -d: -f6)"
 SC=/usr/bin/systemctl
+# configuración de esta máquina (equipo.conf + automático): de aquí sale SERVICIO
+eval "$(sudo -u "$U" -H env LAB="$H/lab" python3 "$H/lab/equipo.py" --env)"
 
 # 1. El usuario puede controlar SOLO estos servicios sin contraseña (lo usan lab.sh y el panel)
+REGLA="$SC start --no-block lab-modelos, $SC stop lab-modelos"
+[ -n "$SERVICIO" ] && REGLA="$SC start $SERVICIO, $SC stop $SERVICIO, $SC restart $SERVICIO, $REGLA"
 cat > /etc/sudoers.d/llama-server <<EOF
-$U ALL=(root) NOPASSWD: $SC start llama-server, $SC stop llama-server, $SC restart llama-server, $SC start --no-block lab-modelos, $SC stop lab-modelos
+$U ALL=(root) NOPASSWD: $REGLA
 EOF
 chmod 440 /etc/sudoers.d/llama-server
 visudo -cf /etc/sudoers.d/llama-server
@@ -18,7 +22,7 @@ visudo -cf /etc/sudoers.d/llama-server
 cat > /etc/systemd/system/lab-modelos.service <<EOF
 [Unit]
 Description=Laboratorio de modelos (cola de pruebas)
-After=network-online.target llama-server.service
+After=network-online.target${SERVICIO:+ $SERVICIO.service}
 Wants=network-online.target
 
 [Service]
@@ -28,7 +32,8 @@ WorkingDirectory=$H/lab
 ExecStart=$H/lab/lab.sh
 TimeoutStartSec=infinity
 KillMode=control-group
-ExecStopPost=+$SC start llama-server
+# al detener (o si truena) se regresa el servicio de inferencia de esta máquina (systemd o Docker)
+ExecStopPost=$H/lab/servicio.sh iniciar
 EOF
 
 cat > /etc/systemd/system/lab-modelos.timer <<EOF
@@ -72,6 +77,8 @@ if command -v ufw >/dev/null && grep -q "Status: active" <<< "$(ufw status)"; th
 fi
 sleep 2
 IP="$(hostname -I | awk '{print $1}')"
+echo
+sudo -u "$U" -H env LAB="$H/lab" python3 "$H/lab/equipo.py"
 echo
 echo "Listo."
 echo "  Panel:            http://$IP:8090   (estado: $(systemctl is-active lab-panel))"

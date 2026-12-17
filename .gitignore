@@ -13,3 +13,6 @@ fichas.json
 respuestas/
 logs/
 __pycache__/
+equipo.conf
+equipo.json
+otros/

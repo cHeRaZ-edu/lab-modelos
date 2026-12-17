@@ -32,8 +32,9 @@ AUTORES = [
     "microsoft", "HuggingFaceTB", "nvidia", "openbmb", "allenai", "Nanbeige",
 ]
 DIAS = 60                # solo repos creados en los últimos N días
-MAX_GB_DENSO = 6.0       # densos: hasta ~9B en Q4 (se reparte GPU+RAM arriba de 3.3 GB)
-MAX_GB_MOE = 20.0        # MoE: caben en 24 GB de RAM + 4 GB de VRAM
+# límites según la máquina (lab.sh los exporta desde equipo.py; estos son los de la Dell si se corre suelto)
+MAX_GB_DENSO = float(os.environ.get("MAX_GB_DENSO") or 6.0)   # densos: ~1.5x la VRAM
+MAX_GB_MOE = float(os.environ.get("MAX_GB_MOE") or 20.0)      # MoE: ~85% de la RAM
 MIN_GB = 0.3
 MAX_NUEVOS = 4           # cuántos candidatos agregar por corrida
 POR_AUTOR = 40

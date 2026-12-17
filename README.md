@@ -32,6 +32,21 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
+## Varias máquinas (perfil por equipo)
+
+El lab se adapta solo a cada máquina: `equipo.py` detecta GPU, VRAM, CPU, RAM, CUDA y la versión de llama.cpp, y
+calcula qué cabe completo en GPU (84% de la VRAM), qué tamaños buscar y si todo va a CPU. Lo que quieras fijar va en
+`equipo.conf` (copia de `equipo.ejemplo.conf`, no va al repo): nombre del equipo, contexto, KV, y **cómo parar y
+reanudar el servicio de inferencia** de esa máquina (systemd en la Dell, Docker en el gigaserver).
+
+- Cada resultado guarda **equipo** y **config** (`GPU ctx16k kv-q8_0 fa-on +vision(cpu)`…): el mismo modelo con otra
+  configuración sale como fila aparte (base para buscar la configuración óptima).
+- `python3 ~/lab/equipo.py` muestra el perfil y de dónde sale cada valor (auto / equipo.conf / defecto).
+- Con `EQUIPOS="giga=http://192.168.50.158:8090"` en `equipo.conf`, el panel muestra **Comparar equipos**: el mismo
+  modelo en cada máquina (puntaje o la suite elegida, t/s y configuración). Si una máquina está apagada se usa la última
+  copia guardada en `~/lab/otros/`.
+- Las máquinas son independientes: pueden correr al mismo tiempo (solo comparten el internet para descargas).
+
 ## Archivos
 
 | Archivo | Qué hace |
@@ -44,6 +59,9 @@ Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/co
 | `reporte.py` | Genera `REPORTE.md` y el resumen corto |
 | `fichas.py` | Linaje, propósito y tipo de cada modelo desde Hugging Face (`fichas.json`) |
 | `panel.py` | Panel web (solo Python estándar) |
+| `equipo.py` | Perfil de la máquina: detección de hardware + `equipo.conf` |
+| `servicio.sh` | Para/reanuda el servicio de inferencia de la máquina (systemd, Docker…) |
+| `equipo.ejemplo.conf` | Plantilla de `equipo.conf` con ejemplos para la Dell y el gigaserver |
 | `instalar.sh` | sudoers limitado, timer nocturno y servicio del panel |
 | `cola.ejemplo.txt` | Cola inicial (se copia a `cola.txt`) |
 | `PARA-OPENCODE.md` | Instrucciones para que un agente use el lab |

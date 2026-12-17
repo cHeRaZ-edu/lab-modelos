@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Panel web del laboratorio de modelos. Sin dependencias (solo Python estándar).
 
-Corre en la Dell como servicio (lab-panel) en el puerto 8090:
-    http://192.168.50.175:8090
+Corre en cada máquina del lab como servicio (lab-panel) en el puerto 8090, p. ej.
+    http://192.168.50.175:8090  (Dell)   http://192.168.50.158:8090  (gigaserver)
+Con EQUIPOS en equipo.conf, compara sus resultados con los de los otros paneles.
 Muestra qué se está probando, hardware, ranking, cola, candidatos y log, y permite
 agregar/quitar/repetir modelos, arrancar o detener la corrida y copiar un resumen.
 """
@@ -17,8 +18,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-LAB = os.path.expanduser("~/lab")
-MODELS = os.path.expanduser("~/models")
+LAB = os.environ.get("LAB") or os.path.expanduser("~/lab")
 COLA = os.path.join(LAB, "cola.txt")
 HECHOS = os.path.join(LAB, "hechos.txt")
 BENCH = os.path.join(LAB, "bench.csv")
@@ -27,10 +27,20 @@ ESTADO = os.path.join(LAB, "estado.json")
 TAREA = os.path.join(LAB, ".tarea")
 RESP = os.path.join(LAB, "respuestas")
 FICHAS = os.path.join(LAB, "fichas.json")
-UNIDAD_SERVICIO = os.environ.get("PANEL_UNIDAD", "/etc/systemd/system/llama-server.service")
+OTROS = os.path.join(LAB, "otros")          # copia de los resultados de los otros equipos
 PUERTO = int(os.environ.get("PANEL_PUERTO", "8090"))
 
 sys.path.insert(0, LAB)
+import equipo     # noqa: E402
+
+PERFIL = equipo.cargar()
+equipo.guardar(PERFIL)
+CFG = PERFIL["config"]
+MODELS = CFG["MODELS"]
+os.environ.setdefault("MAX_GB_DENSO", CFG["MAX_GB_DENSO"])   # la búsqueda de candidatos usa los de esta máquina
+os.environ.setdefault("MAX_GB_MOE", CFG["MAX_GB_MOE"])
+UNIDAD_SERVICIO = os.environ.get("PANEL_UNIDAD", f"/etc/systemd/system/{CFG['SERVICIO'] or 'llama-server'}.service")
+
 import descubrir  # noqa: E402
 import reporte    # noqa: E402
 
@@ -156,8 +166,57 @@ def actualizar_fichas(_):
 
 
 def modelo_servicio():
+    if CFG["SERVICIO_MODELO"]:
+        return CFG["SERVICIO_MODELO"]
     m = re.search(r"-m\s+(\S+\.gguf)", leer(UNIDAD_SERVICIO))
     return os.path.basename(m.group(1)) if m else "?"
+
+
+def servicio_activo():
+    return bool(CFG["SERVICIO_ACTIVO"]) and sh("bash", "-c", CFG["SERVICIO_ACTIVO"])[0] == 0
+
+
+def info_equipo():
+    nombre, hw = reporte.perfil_equipo()
+    c = CFG
+    return {"nombre": nombre, "resumen": hw, "cpu": PERFIL["hardware"]["cpu"]["nombre"],
+            "llama_cpp": PERFIL["hardware"]["llama_cpp"], "cuda": PERFIL["hardware"]["cuda"],
+            "so": PERFIL["hardware"]["so"],
+            "config": {k: c[k] for k in ("GPU_MAX_GB", "MAX_GB_DENSO", "MAX_GB_MOE", "CTX", "KV", "FA")},
+            "servicio": c["SERVICIO"] or "externo", "otros": [x.split("=", 1)[0] for x in c["EQUIPOS"].split() if "=" in x]}
+
+
+# ---------------- comparar equipos ----------------
+
+def exportar():
+    return {"equipo": info_equipo(), "ranking": reporte.datos(), "generado": time.strftime("%F %R")}
+
+
+def comparar(_q=None):
+    """Este equipo + los de EQUIPOS. Si uno está apagado se usa la última copia guardada."""
+    import urllib.request
+    salida = [dict(exportar(), nombre="este", url="", en_linea=True, local=True)]
+    os.makedirs(OTROS, exist_ok=True)
+    for par in CFG["EQUIPOS"].split():
+        if "=" not in par:
+            continue
+        nombre, url = par.split("=", 1)
+        if not re.match(r"^[\w\-]+$", nombre) or not re.match(r"^https?://[\w.\-:\[\]]+/?$", url):
+            continue
+        cache = os.path.join(OTROS, f"{nombre}.json")
+        try:
+            with urllib.request.urlopen(url.rstrip("/") + "/api/exportar", timeout=4) as r:
+                d = json.loads(r.read().decode())
+            with open(cache, "w") as f:
+                json.dump(d, f, ensure_ascii=False)
+            salida.append(dict(d, nombre=nombre, url=url, en_linea=True))
+        except Exception as e:
+            try:
+                d = json.loads(leer(cache, "{}") or "{}")
+            except ValueError:
+                d = {}
+            salida.append(dict(d, nombre=nombre, url=url, en_linea=False, error=str(e)[:80]))
+    return 200, {"equipos": salida}
 
 
 def gpu():
@@ -197,7 +256,9 @@ def estado():
         "ahora": int(time.time()),
         "lab": e,
         "timer": {"activo": activo("lab-modelos.timer"), "proxima": prox},
-        "servicio": {"activo": activo("llama-server"), "modelo": modelo_servicio()},
+        "servicio": {"activo": servicio_activo(), "modelo": modelo_servicio(), "nombre": CFG["SERVICIO"] or "externo"},
+        "equipo": info_equipo(),
+        "cpu_temp": equipo.temp_cpu(),
         "gpu": gpu(),
         "ram": ram(),
         "disco": {"libre_gb": round(du.free / 1024 ** 3, 1), "total_gb": round(du.total / 1024 ** 3, 1)},
@@ -304,7 +365,7 @@ def correr(_):
 
 def detener(_):
     c1, _, e1 = sh("sudo", "-n", "systemctl", "stop", "lab-modelos", timeout=60)
-    c2, _, e2 = sh("sudo", "-n", "systemctl", "start", "llama-server", timeout=60)
+    c2, _, e2 = sh("bash", "-c", CFG["SERVICIO_INICIAR"] or "true", timeout=90)
     if c1 or c2:
         return 500, {"error": (e1 + " " + e2).strip()}
     return 200, {"ok": True}
@@ -348,6 +409,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.enviar(200, ICONO, "image/svg+xml")
             if u.path == "/api/estado":
                 return self.enviar(200, estado())
+            if u.path == "/api/exportar":
+                return self.enviar(200, exportar())
+            if u.path == "/api/comparar":
+                return self.enviar(*comparar(q))
             if u.path == "/api/resumen":
                 return self.enviar(200, {"texto": reporte.resumen()})
             if u.path == "/api/ficha":
@@ -384,7 +449,7 @@ ICONO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="
 PAGINA = r"""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lab de modelos · Dell</title><link rel="icon" href="/favicon.ico">
+<title>Lab de modelos</title><link rel="icon" href="/favicon.ico">
 <style>
 :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--txt:#e6e8ee;--mut:#8b93a7;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -423,7 +488,7 @@ th.sel{color:var(--acc)}td.esp{background:rgba(255,200,60,.07)}.tag.ne{text-deco
 .trow{white-space:normal;cursor:pointer;padding:7px 4px;border-bottom:1px solid #262b36}.trow:hover{background:#1d222c}
 select{background:#11151c;color:inherit;border:1px solid #2a303c;border-radius:6px;padding:3px 6px}
 </style></head><body>
-<header><h1>🧪 Lab de modelos · Dell GTX 1050</h1><span id="pill" class="pill off">…</span><span class="sp"></span>
+<header><h1 id="titulo">🧪 Lab de modelos</h1><span id="pill" class="pill off">…</span><span class="sp"></span>
 <button onclick="copiarResumen()">📋 Copiar resumen<span class="hide-m"> para Claude</span></button></header>
 <main>
  <section class="card"><h2>Ahora</h2><div id="ahora">cargando…</div></section>
@@ -445,8 +510,12 @@ select{background:#11151c;color:inherit;border:1px solid #2a303c;border-radius:6
   <div id="verif" class="sm" style="margin-top:8px"></div></section>
  <section class="card"><h2>Buscar candidatos en Hugging Face</h2>
   <div class="row"><button class="p" id="bBuscar" onclick="buscar()">🔎 Buscar ahora</button>
-  <span class="mut sm">Recientes, densos ≤ 6 GB y MoE ≤ 20 GB, sin repetir lo probado</span></div>
+  <span class="mut sm" id="limites">Recientes, sin repetir lo probado</span></div>
   <div id="cands" class="list" style="margin-top:8px"></div></section>
+ <section class="card wide" id="secComp"><div class="row"><h2 style="margin:0">Comparar equipos</h2>
+  <span class="mut sm">Mismo modelo en cada máquina: puntaje (o la suite de "Ordenar por") · velocidad de generación · configuración</span>
+  <span class="sp"></span><button onclick="cargarComparar()">↻ Actualizar</button></div>
+  <div class="tw" id="comp" style="margin-top:10px"><span class="mut">cargando…</span></div></section>
  <section class="card wide"><h2>Log</h2><pre id="log"></pre></section>
 </main>
 <div id="modal" onclick="if(event.target===this)this.style.display='none'"><div class="card">
@@ -493,18 +562,46 @@ async function refrescar(){
    <div class="row" style="margin-top:12px"><button class="p" onclick="accion('/api/correr')">▶ Correr ahora</button></div>`;
  }
  $("ahora").innerHTML=h;
- const g=d.gpu,r=d.ram;
+ const g=d.gpu,r=d.ram,E=d.equipo||{},C=E.config||{};
  $("hw").innerHTML=`${g?`<div class="row"><b>${esc(g.nombre)}</b><span class="sp"></span><span class="${g.temp>80?"bad":g.temp>70?"warn":"mut"}">${g.temp}°C</span><span class="mut">uso ${g.uso}%</span></div>
   <div class="sm mut">VRAM ${g.usada} / ${g.total} MiB</div>${barra(g.usada,g.total)}`:`<div class="bad">GPU sin datos (¿driver?)</div>`}
   <div class="sm mut">RAM ${(r.usada/1024).toFixed(1)} / ${(r.total/1024).toFixed(1)} GB</div>${barra(r.usada,r.total)}
   <div class="sm mut">Disco libre ${d.disco.libre_gb} de ${d.disco.total_gb} GB</div>${barra(d.disco.total_gb-d.disco.libre_gb,d.disco.total_gb)}
-  <div class="kv sm" style="margin-top:6px"><span class="mut">Servicio :8080</span><span class="${d.servicio.activo?"ok":"warn"}">${d.servicio.activo?"activo":"detenido"} · ${esc(d.servicio.modelo)}</span></div>`;
+  <div class="kv sm" style="margin-top:6px"><span class="mut">CPU</span><span>${esc(E.cpu)} ${d.cpu_temp!=null?`<span class="${d.cpu_temp>90?"bad":d.cpu_temp>80?"warn":"mut"}">${d.cpu_temp}°C</span>`:""}</span>
+  <span class="mut">Servicio</span><span class="${d.servicio.activo?"ok":"warn"}">${esc(d.servicio.nombre)} · ${d.servicio.activo?"activo":"detenido"} · ${esc(d.servicio.modelo)}</span>
+  <span class="mut">Config</span><span>GPU completa ≤ ${esc(C.GPU_MAX_GB)} GB · ctx ${Math.round(C.CTX/1024)}k · KV ${esc(C.KV)} · FA ${esc(C.FA)}</span>
+  <span class="mut">Software</span><span>llama.cpp ${esc(E.llama_cpp)}${E.cuda?" · CUDA "+esc(E.cuda):""} · ${esc(E.so)}</span></div>`;
+ $("titulo").textContent="🧪 Lab de modelos · "+E.nombre;document.title="Lab · "+E.nombre;
+ $("limites").textContent=`Recientes, densos ≤ ${C.MAX_GB_DENSO} GB y MoE ≤ ${C.MAX_GB_MOE} GB, sin repetir lo probado`;
+ if(!(E.otros||[]).length&&!$("secComp").dataset.ok){$("comp").innerHTML='<span class="mut">Agrega los otros paneles en equipo.conf, por ejemplo <code>EQUIPOS="giga=http://192.168.50.158:8090"</code>, y reinicia el panel.</span>'}
  pintarRanking();
  const P=d.pendientes;
  $("cola").innerHTML=P.length?P.map(p=>`<div><span><span class="tag">${p.origen==="carpeta"?"carpeta":"cola"}</span> ${esc(p.repo==="local"?"":p.repo+" · ")}<b>${esc(p.archivo)}</b>${(p.tipos||[]).filter(t=>t!=="chat").map(t=>` <span class="tag t-${esc(t.replace(/ /g,""))}">${esc(t)}</span>`).join("")}${p.extra?` <span class="mut sm">${esc(p.extra)}</span>`:""}</span>
   ${p.actual?'<span class="pill on">probando</span>':`<button class="d" onclick='quitar(${JSON.stringify({repo:p.repo,archivo:p.archivo}).replace(/'/g,"&#39;")})'>Quitar</button>`}</div>`).join(""):`<span class="mut">Vacía. Agrega abajo, busca candidatos o deja un .gguf en ~/models.</span>`;
  const lg=$("log");const abajo=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;lg.textContent=d.log.join("\n");if(abajo)lg.scrollTop=lg.scrollHeight;
 }
+function GMAX(){return +(((ULT||{}).equipo||{}).config||{}).GPU_MAX_GB||3.3}
+let COMP=null;
+async function cargarComparar(){try{const j=await api("/api/comparar");COMP=j.equipos;$("secComp").dataset.ok=COMP.length>1?"1":"";pintarComparar()}
+ catch(e){$("comp").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+function pintarComparar(){
+ if(!COMP||COMP.length<2)return;
+ const val=m=>m.fallo_carga?null:ORDEN==="general"?m.prom:((m.suites||{})[ORDEN]);
+ const nombres=[...new Set(COMP.flatMap(q=>(q.ranking||[]).map(m=>m.modelo)))];
+ const fila=n=>COMP.map(q=>{const ms=(q.ranking||[]).filter(m=>m.modelo===n);
+   return ms.length?ms.reduce((a,b)=>(val(b)??-1)>(val(a)??-1)?b:a):null});
+ const mejor=n=>Math.max(...fila(n).map(m=>m?(val(m)??-1):-1));
+ nombres.sort((a,b)=>mejor(b)-mejor(a));
+ $("comp").innerHTML=`<table><tr><th>Modelo</th>${COMP.map(q=>`<th>${esc(q.local?(q.equipo||{}).nombre+" (este)":q.nombre)}
+   <div class="sm mut" style="font-weight:400">${esc((q.equipo||{}).resumen||"sin datos")}</div>
+   ${q.local?"":`<div class="sm ${q.en_linea?"ok":"warn"}" style="font-weight:400">${q.en_linea?"en línea":"apagado · copia del "+esc(q.generado||"?")}</div>`}</th>`).join("")}</tr>`+
+  nombres.map(n=>{const fs=fila(n);const vs=fs.map(m=>m?val(m):null);const top=Math.max(...vs.map(v=>v??-1));
+   const vel=fs.map(m=>m&&+m.tg128||0);const vtop=Math.max(...vel);
+   return `<tr><td>${esc(n.replace(".gguf",""))}</td>${fs.map((m,i)=>{if(!m)return `<td class="mut">—</td>`;
+    if(m.fallo_carga)return `<td class="bad">no cargó <span class="sm mut">${esc(m.config||"")}</span></td>`;
+    const v=vs[i];return `<td><b class="${v==null?"mut":colorP(v)}">${v==null?"·":Math.round(v)+"%"}</b>${v!=null&&v===top&&top>0&&vs.filter(x=>x===top).length===1?" 🏆":""}
+     · <span class="${vel[i]===vtop&&vtop>0?"ok":""}">${esc(m.tg128)} t/s</span><div class="sm mut">${esc(m.config||m.modo_hw||"")}</div></td>`}).join("")}</tr>`}).join("")+`</table>
+  <div class="mut sm" style="margin-top:6px">🏆 = mejor puntaje en esa fila · velocidad en verde = la más rápida. Un equipo apagado muestra la última copia que se guardó.</div>`}
 function colorP(p){return p>=80?"ok":p>=60?"warn":"bad"}
 function pintarRanking(){
  const d=ULT;if(!d)return;
@@ -520,14 +617,14 @@ function pintarRanking(){
    return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
     <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
     <td class="n"><b class="${m.fallo_carga?"bad":colorP(m.prom)}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>${cel}
-    <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td>${esc(m.modo_hw)}</td>
+    <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td class="sm">${esc(m.config||m.modo_hw)}</td>
     <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td><td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
     <td><button onclick="repetir('${esc(m.modelo)}')" title="Volver a probar">↻</button>
     ${serv?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
    <div class="mut sm" style="margin-top:6px">General = promedio de las suites que hizo. ★ = lo que su ficha dice que es su especialidad. Tipos tachados = no evaluado (no se puede medir aquí, no cuenta en contra). Clic en un % para ver cada prueba y la respuesta.</div>`
   :`<span class="mut">Todavía no hay resultados.</span>`;
 }
-function ordenar(v){ORDEN=v;pintarRanking()}
+function ordenar(v){ORDEN=v;pintarRanking();pintarComparar()}
 function verSuite(m,s){const r=(ULT.ranking||[]).find(x=>x.modelo===m);if(!r)return;
  const sv=(r.suite_vel||{})[s]||{};
  $("mTit").textContent=m.replace(".gguf","")+" · "+SC[s]+" "+Math.round(r.suites[s])+"%"+(sv.seg?" · "+Math.round(sv.seg)+" s · "+(sv.tps??"?")+" t/s":"");
@@ -549,11 +646,11 @@ async function verificar(){const repo=$("fRepo").value.trim(),arch=$("fArch").va
   const lst=(v.coinciden.length?v.coinciden:v.todos);
   $("verif").innerHTML=`${v.moe?'<span class="tag">MoE</span> ':""}${v.coinciden.length?`<span class="ok">${v.coinciden.length} archivo(s) coinciden</span>`:`<span class="warn">Ningún archivo coincide con "${esc(arch)}". Estos hay:</span>`}
    ${v.sugerido?`<div class="mut">Sugerido: ${esc(v.sugerido.archivo)} (${v.sugerido.gb} GB)</div>`:""}
-   <div class="list">${lst.map(f=>`<div><span>${esc(f.archivo)} <span class="mut">${f.gb} GB${f.gb>3.3?" · GPU+RAM":""}</span></span><button onclick="$('fArch').value='${esc(f.archivo)}'">Usar</button></div>`).join("")}</div>`}
+   <div class="list">${lst.map(f=>`<div><span>${esc(f.archivo)} <span class="mut">${f.gb} GB${f.gb>GMAX()?" · GPU+RAM":""}</span></span><button onclick="$('fArch').value='${esc(f.archivo)}'">Usar</button></div>`).join("")}</div>`}
  catch(e){$("verif").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
 async function buscar(){const b=$("bBuscar");b.disabled=true;$("cands").innerHTML='<span class="mut">Buscando en Hugging Face (puede tardar ~30 s)…</span>';
  try{const j=await api("/api/candidatos");const C=j.candidatos;
-  $("cands").innerHTML=C.length?C.map(c=>`<div><span><b>${esc(c.repo)}</b><br><span class="mut sm">${esc(c.archivo)} · ${c.gb} GB · ${c.moe?"MoE":"denso"}${c.gb>3.3?" · GPU+RAM":""} · ${c.descargas} descargas · ${esc(c.creado)}</span></span>
+  $("cands").innerHTML=C.length?C.map(c=>`<div><span><b>${esc(c.repo)}</b><br><span class="mut sm">${esc(c.archivo)} · ${c.gb} GB · ${c.moe?"MoE":"denso"}${c.gb>GMAX()?" · GPU+RAM":""} · ${c.descargas} descargas · ${esc(c.creado)}</span></span>
    <button class="p" onclick='agregar(${JSON.stringify(c.repo)},${JSON.stringify(c.archivo)},"");this.disabled=true;this.textContent="✓"'>Agregar</button></div>`).join(""):'<span class="mut">Nada nuevo que no se haya probado.</span>'}
  catch(e){$("cands").innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
 async function verFicha(m){$("mTit").textContent="Ficha · "+m.replace(".gguf","");$("mTxt").textContent="cargando…";$("modal").style.display="flex";
@@ -578,7 +675,7 @@ async function verResp(m,modo,t){$("mTit").textContent=m.replace(".gguf","")+" �
 async function copiarResumen(){try{const j=await api("/api/resumen");const t=j.texto;
  if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(t)}else{const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();document.execCommand("copy");a.remove()}
  toast("Resumen copiado. Pégalo en el chat.")}catch(e){$("mTit").textContent="Resumen (cópialo)";$("mTxt").textContent=e.message;$("modal").style.display="flex"}}
-refrescar();setInterval(refrescar,4000);
+refrescar().then(cargarComparar);setInterval(refrescar,4000);setInterval(cargarComparar,60000);
 </script></body></html>"""
 
 

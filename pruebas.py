@@ -908,7 +908,10 @@ SUITES = {
                    ("tr_es_zh", t_tr_es_zh)],
     "vision": [("v_factura", t_v_factura), ("v_figuras", t_v_figuras), ("v_hud", t_v_hud), ("v_grafica", t_v_grafica)],
 }
-ENCABEZADO = ["fecha", "modelo", "modo", "suite", "tarea", "puntaje", "segundos", "tokens", "detalle"]
+ENCABEZADO = ["fecha", "modelo", "modo", "suite", "tarea", "puntaje", "segundos", "tokens", "detalle",
+              "equipo", "config"]
+EQUIPO = os.environ.get("EQUIPO") or __import__("socket").gethostname()
+CONFIG = os.environ.get("CONFIG", "")
 
 
 def abrir_csv():
@@ -918,6 +921,11 @@ def abrir_csv():
             primera = f.readline().strip().split(",")
         if "suite" not in primera:
             os.replace(CSV, CSV.replace(".csv", "") + f".v1-{time.strftime('%Y%m%d%H%M')}.csv")
+        elif "equipo" not in primera:      # versión con suites pero sin equipo: se agregan columnas
+            with open(CSV, newline="") as f:
+                filas = list(csv.reader(f))
+            with open(CSV, "w", newline="") as f:
+                csv.writer(f).writerows([filas[0] + ["equipo", "config"]] + [r + [EQUIPO, ""] for r in filas[1:]])
     nuevo = not os.path.exists(CSV)
     f = open(CSV, "a", newline="")
     w = csv.writer(f)
@@ -953,7 +961,7 @@ def main():
             txt = "—" if p is None else f"{p * 100:5.0f}%"
             print(f"  {suite[:6]:6s} {nombre:16s} {txt}  {seg:6.1f}s  {tok:5d} tok  {det}")
             w.writerow([time.strftime("%F %R"), modelo, modo, suite, nombre,
-                        "" if p is None else round(p, 3), round(seg, 1), tok, det])
+                        "" if p is None else round(p, 3), round(seg, 1), tok, det, EQUIPO, CONFIG])
             f.flush()
     finally:
         f.close()

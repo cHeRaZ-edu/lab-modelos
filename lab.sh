@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Laboratorio de modelos desatendido (Dell: GTX 1050 4GB + 24GB RAM).
+# Laboratorio de modelos desatendido. Se adapta a cada máquina con equipo.py / equipo.conf.
 # Por cada modelo pendiente (cola.txt + .gguf sueltos en ~/models):
 #   descarga -> levanta llama-server -> mide velocidad -> suites de pruebas según su ficha -> REPORTE.md
 #   (todos: trabajo, instrucciones, contexto, agente, código, razonamiento; visión si trae mmproj)
@@ -8,12 +8,11 @@
 set -u
 
 LAB="$HOME/lab"
-MODELS="$HOME/models"
-HF="$HOME/.venvs/hf/bin/hf"
-PY="$HOME/.venvs/hf/bin/python"
-BIN="$HOME/llama.cpp/build/bin"
-PORT=8081
-CTX=16384
+# Configuración de ESTA máquina: equipo.conf > automático según el hardware > defectos (ver equipo.py).
+# Define MODELS HF PY BIN PORT CTX KV FA GPU_MAX_GB MAX_GB_DENSO MAX_GB_MOE MIN_LIBRE_GB BORRAR_SI_MENOR
+#         TIEMPO_MAX ESPERA_CARGA AUTO_DESCUBRIR EQUIPO SERVICIO_*
+eval "$(LAB="$LAB" python3 "$LAB/equipo.py" --env)" || { echo "equipo.py falló"; exit 1; }
+export MAX_GB_DENSO MAX_GB_MOE EQUIPO
 COLA="$LAB/cola.txt"
 HECHOS="$LAB/hechos.txt"
 BENCH="$LAB/bench.csv"
@@ -21,17 +20,12 @@ LOG="$LAB/lab.log"
 ESTADO="$LAB/estado.json"
 TAREA="$LAB/.tarea"
 
-GPU_MAX_GB=3.3         # hasta este tamaño: todo en GPU (-ngl 99). Más grande: GPU + RAM automático
-MIN_LIBRE_GB=15        # no descarga si quedan menos GB libres en disco
-BORRAR_SI_MENOR=0      # borra el .gguf si su puntaje (%) queda abajo de esto. 0 = nunca
-TIEMPO_MAX=120m        # tiempo máximo de pruebas por modelo (son ~26 pruebas)
-ESPERA_CARGA=300       # segundos máximos para que cargue el servidor
-AUTO_DESCUBRIR=1       # 1 = al iniciar busca candidatos nuevos en Hugging Face
-
 mkdir -p "$LAB/logs" "$MODELS"
 [ -f "$COLA" ] || cp "$LAB/cola.ejemplo.txt" "$COLA" 2>/dev/null
 touch "$HECHOS" "$COLA"
-[ -f "$BENCH" ] || echo "fecha,modelo,tamano_gb,pp512,tg128,vram_mib,ram_mib,modo" > "$BENCH"
+LAB="$LAB" python3 "$LAB/equipo.py" --migrar 2>/dev/null
+LAB="$LAB" python3 "$LAB/equipo.py" >/dev/null 2>&1 || true      # equipo.json para el panel y el reporte
+[ -f "$BENCH" ] || echo "fecha,modelo,tamano_gb,pp512,tg128,vram_mib,ram_mib,modo,equipo,config" > "$BENCH"
 exec 9>"$LAB/.lock"
 flock -n 9 || { echo "Ya hay una corrida del laboratorio en curso."; exit 0; }
 
@@ -79,7 +73,7 @@ terminar() {
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
   rm -f "$TAREA"
   if [ "$SERVICIO_PARADO" = 1 ]; then
-    sudo -n systemctl start llama-server && log "servicio llama-server reactivado"
+    "$LAB/servicio.sh" iniciar && log "servicio de inferencia reactivado"
   fi
   python3 "$LAB/reporte.py" >/dev/null 2>&1 && log "REPORTE.md actualizado"
   ESTADO_FASE="terminado"; ESTADO_MODELO=""; estado false
@@ -89,8 +83,8 @@ trap 'log "corrida detenida"; exit 130' INT TERM
 
 parar_servicio() {
   [ "$SERVICIO_PARADO" = 1 ] && return 0
-  if systemctl is-active --quiet llama-server; then
-    sudo -n systemctl stop llama-server || { log "ERROR: no puedo parar llama-server (falta la regla de sudoers)"; exit 1; }
+  if "$LAB/servicio.sh" activo; then
+    "$LAB/servicio.sh" parar || { log "ERROR: no puedo parar el servicio de inferencia (revisa SERVICIO_PARAR / sudoers)"; exit 1; }
     SERVICIO_PARADO=1
     sleep 3
   fi
@@ -143,7 +137,7 @@ pendientes() {
 }
 
 probar() {  # $1 = línea de la cola
-  local repo patron extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre suites razona mmproj mmproj_args
+  local repo patron extra clave archivo nombre tam_gb modo ngl ok vram ram pp tg p libre suites razona mmproj mmproj_args config
   IFS='|' read -r repo patron extra <<< "$1"
   repo="$(limpia "$repo")"; patron="$(limpia "$patron")"; extra="$(limpia "${extra:-}")"
   clave="$repo|$patron"
@@ -168,8 +162,10 @@ probar() {  # $1 = línea de la cola
   fi
   nombre="$(basename "$archivo")"
   ESTADO_MODELO="$nombre"
-  tam_gb="$(stat -c %s "$archivo" | awk '{printf "%.2f", $1/1073741824}')"
-  if awk "BEGIN{exit !($tam_gb <= $GPU_MAX_GB)}"; then modo="GPU"; ngl="-ngl 99"; else modo="GPU+RAM"; ngl=""; fi
+  tam_gb="$(stat -L -c %s "$archivo" | awk '{printf "%.2f", $1/1073741824}')"
+  if awk "BEGIN{exit !($GPU_MAX_GB <= 0)}"; then modo="CPU"; ngl="-ngl 0"
+  elif awk "BEGIN{exit !($tam_gb <= $GPU_MAX_GB)}"; then modo="GPU"; ngl="-ngl 99"
+  else modo="GPU+RAM"; ngl=""; fi
   log "archivo: $nombre (${tam_gb} GB) modo $modo"
 
   # ---- qué se le prueba: según su ficha (tipos de Hugging Face) ----
@@ -184,20 +180,24 @@ probar() {  # $1 = línea de la cola
     if [ -n "$mmproj" ]; then
       mmproj_args=(--mmproj "$mmproj")
       # si modelo + mmproj no caben juntos en la GPU, el mmproj se queda en CPU (más lento pero no truena)
-      awk "BEGIN{exit !($tam_gb + $(stat -c %s "$mmproj")/1073741824 > $GPU_MAX_GB)}" && mmproj_args+=(--no-mmproj-offload)
+      [ "$modo" = CPU ] || awk "BEGIN{exit !($tam_gb + $(stat -L -c %s "$mmproj")/1073741824 > $GPU_MAX_GB)}" && mmproj_args+=(--no-mmproj-offload)
       log "visión: $(basename "$mmproj") ${mmproj_args[*]:2}"
     else
       log "sin mmproj: se omite la suite de visión"; suites="${suites/,vision/}"
     fi
   fi
   ESTADO_SUITES="$suites"
+  # la configuración con la que corre queda en cada resultado (sin comas: va en CSV)
+  config="$modo ctx$((CTX / 1024))k kv-$KV fa-$FA${extra:+ $extra}${mmproj_args[*]:+ +vision}"
+  [[ " ${mmproj_args[*]} " == *" --no-mmproj-offload "* ]] && config+="(cpu)"
+  config="${config//,/;}"
   log "suites: $suites$([ "$razona" = 1 ] && echo ' (razonamiento pensando)')"
 
   parar_servicio
   fase "cargando"
   # shellcheck disable=SC2086
-  "$BIN/llama-server" -m "$archivo" $ngl -fa on -c "$CTX" --parallel 1 \
-    --cache-type-k q8_0 --cache-type-v q8_0 --jinja $extra "${mmproj_args[@]}" \
+  "$BIN/llama-server" -m "$archivo" $ngl -fa "$FA" -c "$CTX" --parallel 1 \
+    --cache-type-k "$KV" --cache-type-v "$KV" --jinja $extra "${mmproj_args[@]}" \
     --host 127.0.0.1 --port "$PORT" > "$LAB/logs/srv_${nombre%.gguf}.log" 2>&1 &
   SRV_PID=$!
   ok=0
@@ -208,7 +208,7 @@ probar() {  # $1 = línea de la cola
   done
   vram="NA"; ram="NA"; pp="NA"; tg="NA"
   if [ "$ok" = 1 ]; then
-    vram="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -dc '0-9')"
+    vram="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9')"; vram="${vram:-NA}"
     ram="$(ps -o rss= -p "$SRV_PID" | awk '{printf "%d", $1/1024}')"
     fase "midiendo velocidad"
     read -r pp tg < <(python3 "$LAB/velocidad.py" "http://127.0.0.1:$PORT" 2>/dev/null || echo "NA NA")
@@ -216,6 +216,7 @@ probar() {  # $1 = línea de la cola
     fase "pruebas"
     MODELO="$nombre" URL="http://127.0.0.1:$PORT/v1/chat/completions" CSV="$LAB/resultados.csv" \
       RESP_DIR="$LAB/respuestas" ESTADO_TAREA="$TAREA" SUITES="$suites" RAZONA="$razona" \
+      EQUIPO="$EQUIPO" CONFIG="$config" \
       timeout "$TIEMPO_MAX" python3 "$LAB/pruebas.py" >> "$LOG" 2>&1 || log "pruebas.py terminó con error o por tiempo"
     rm -f "$TAREA"
   else
@@ -224,7 +225,7 @@ probar() {  # $1 = línea de la cola
   fi
   kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
 
-  echo "$(date '+%F %R'),$nombre,$tam_gb,$pp,$tg,$vram,$ram,$modo" >> "$BENCH"
+  echo "$(date '+%F %R'),$nombre,$tam_gb,$pp,$tg,$vram,$ram,$modo,$EQUIPO,$config" >> "$BENCH"
   echo "$clave" >> "$HECHOS"
   python3 "$LAB/fichas.py" --mapa >/dev/null 2>&1
   python3 "$LAB/reporte.py" >/dev/null 2>&1

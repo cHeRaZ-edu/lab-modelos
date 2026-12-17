@@ -15,6 +15,23 @@ RES = os.path.join(LAB, "resultados.csv")
 BENCH = os.path.join(LAB, "bench.csv")
 SALIDA = os.path.join(LAB, "REPORTE.md")
 FICHAS = os.path.join(LAB, "fichas.json")
+EQUIPO_JSON = os.path.join(LAB, "equipo.json")
+
+
+def perfil_equipo():
+    """(nombre, 'Dell: GTX 1050 4GB + 23GB RAM, i5-7300HQ') desde equipo.json (lo escribe equipo.py)."""
+    try:
+        import json
+        with open(EQUIPO_JSON) as f:
+            p = json.load(f)
+        hw = p["hardware"]
+        g = hw["gpus"][0] if hw.get("gpus") else None
+        gtxt = f"{g['nombre'].replace('NVIDIA GeForce ', '')} {g['vram_mib'] / 1024:.0f}GB" if g else "sin GPU"
+        cpu = hw["cpu"]["nombre"].replace("Intel(R) Core(TM) ", "").replace("CPU ", "").split(" @")[0]
+        return p["equipo"], f"{gtxt} + {hw['ram_gb']:.0f}GB RAM, {cpu}"
+    except Exception:
+        import socket
+        return socket.gethostname(), "hardware sin detectar (corre equipo.py)"
 
 SUITES = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento", "traduccion", "vision"]
 CORTO_SUITE = {"trabajo": "trabajo", "instrucciones": "instruc", "contexto": "contexto", "agente": "agente",
@@ -54,12 +71,15 @@ def datos():
     ultimo = {}
     for r in leer_csv(RES):
         suite = r.get("suite") or "trabajo"
-        ultimo[(r["modelo"], r["modo"], suite, r["tarea"])] = r
-    bench = {r.get("modelo"): r for r in leer_csv(BENCH)}
+        ultimo[(r["modelo"], r["modo"], r.get("config") or "", suite, r["tarea"])] = r
+    bench_filas = leer_csv(BENCH)
+    bench = {r.get("modelo"): r for r in bench_filas}                       # último por modelo
+    bench_cfg = {(r.get("modelo"), r.get("config") or ""): r for r in bench_filas}
     mods = {}
-    for (modelo, modo, suite, tarea), r in ultimo.items():
-        m = mods.setdefault((modelo, modo), {"modelo": modelo, "modo": modo, "tareas": {}, "por_suite": {},
-                                              "vel": {}, "seg": 0.0, "fecha": ""})
+    for (modelo, modo, config, suite, tarea), r in ultimo.items():
+        m = mods.setdefault((modelo, modo, config), {"modelo": modelo, "modo": modo, "config": config,
+                                                      "equipo": r.get("equipo") or "", "tareas": {},
+                                                      "por_suite": {}, "vel": {}, "seg": 0.0, "fecha": ""})
         p = None if r["puntaje"] == "" else float(r["puntaje"])
         seg_t, tok_t = float(r["segundos"] or 0), int(float(r.get("tokens") or 0))
         m["tareas"][tarea] = {"p": p, "detalle": r["detalle"], "seg": seg_t, "tokens": tok_t, "suite": suite}
@@ -79,7 +99,7 @@ def datos():
                           for s, (sg, tk) in m.pop("vel").items()}
         # general = promedio de suites (cada suite pesa igual, no importa cuántas pruebas tenga)
         m["prom"] = round(sum(m["suites"].values()) / len(m["suites"]), 1) if m["suites"] else 0.0
-        b = bench.get(m["modelo"], {})
+        b = bench_cfg.get((m["modelo"], m["config"])) or bench.get(m["modelo"], {})
         for k in ("tamano_gb", "pp512", "tg128", "vram_mib", "ram_mib"):
             m[k] = b.get(k) or "?"
         m["modo_hw"] = b.get("modo") or "GPU"
@@ -89,7 +109,8 @@ def datos():
     probados = {m["modelo"] for m in salida}
     for nombre, b in bench.items():
         if nombre and nombre not in probados:
-            salida.append({"modelo": nombre, "modo": "-", "tareas": {}, "suites": {}, "suite_vel": {}, "seg": 0,
+            salida.append({"modelo": nombre, "modo": "-", "config": b.get("config") or b.get("modo") or "",
+                           "equipo": b.get("equipo") or "", "tareas": {}, "suites": {}, "suite_vel": {}, "seg": 0,
                            "fecha": b.get("fecha", ""), "prom": 0.0, "tamano_gb": b.get("tamano_gb", "?"),
                            "pp512": b.get("pp512", "?"), "tg128": b.get("tg128", "?"),
                            "vram_mib": b.get("vram_mib", "?"), "ram_mib": b.get("ram_mib", "?"),
@@ -153,14 +174,15 @@ def resumen():
     ds = datos()
     if not ds:
         return "Sin resultados todavía."
-    lin = [f"Lab GTX1050 ({time.strftime('%F %R')}). General = promedio de suites. ★ = su especialidad según la ficha."]
+    eq, hw = perfil_equipo()
+    lin = [f"Lab {eq} — {hw} ({time.strftime('%F %R')}). General = promedio de suites. ★ = su especialidad según la ficha."]
     for i, m in enumerate(ds, 1):
         if m.get("fallo_carga"):
             lin.append(f"{i}. {nombre_corto(m)} | NO CARGÓ | {m['tamano_gb']}GB {m['modo_hw']}{origen_txt(m)}")
             continue
         ne = f" | no evaluado: {','.join(m['no_evaluado'])}" if m.get("no_evaluado") else ""
         lin.append(f"{i}. {nombre_corto(m)} | {m['prom']:.0f}% | {perfil_txt(m)} | gen {m['tg128']} t/s, "
-                   f"prompt {m['pp512']} t/s | {m['tamano_gb']}GB {m['modo_hw']} VRAM {m['vram_mib']} "
+                   f"prompt {m['pp512']} t/s | {m['tamano_gb']}GB {m.get('config') or m['modo_hw']} VRAM {m['vram_mib']} "
                    f"RAM {m['ram_mib']}MiB | pruebas {m['seg']:.0f}s{origen_txt(m)}{ne}")
         f = fallas_de(m)
         if f:
@@ -170,7 +192,8 @@ def resumen():
 
 def generar():
     ds = datos()
-    lin = ["# Laboratorio de modelos — GTX 1050 4GB + 24GB RAM",
+    eq, hw = perfil_equipo()
+    lin = [f"# Laboratorio de modelos — {eq}", f"**Equipo:** {hw}", "",
            f"_Actualizado: {time.strftime('%F %R')}_", "",
            "General = promedio de las suites que hizo el modelo. ★ = lo que su ficha dice que es su especialidad.", ""]
     if not ds:
@@ -186,7 +209,7 @@ def generar():
             lin.append(f"| {i} | {nombre_corto(m)} | {', '.join(fz.get('tipos') or []) or '?'} | "
                        f"{fz.get('deriva_de') or '-'} | {punt} | " +
                        " | ".join(celda_suite(m, s) for s in SUITES) +
-                       f" | {m['tg128']} | {m['pp512']} | {m['tamano_gb']} | {m['modo_hw']} | "
+                       f" | {m['tg128']} | {m['pp512']} | {m['tamano_gb']} | {m.get('config') or m['modo_hw']} | "
                        f"{m['vram_mib']} | {m['ram_mib']} |")
         lin += ["", "## Mejor por suite", ""]
         for s in SUITES:

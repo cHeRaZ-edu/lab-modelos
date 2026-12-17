@@ -5,7 +5,8 @@ Pega esta sección en ~/AGENTS.md del agente-server.
 ## Laboratorio de modelos (Dell: GTX 1050 4GB + 24GB RAM)
 - La Dell prueba modelos sola: cada noche a las 02:40 (timer `lab-modelos`) o cuando Edu pica
   "Correr ahora" en el panel. Tú no corres pruebas: lees resultados y administras la cola.
-- Panel web (para Edu): http://192.168.50.175:8090
+- Panel web (para Edu): Dell http://192.168.50.175:8090 · gigaserver http://192.168.50.158:8090 (cuando esté prendido).
+  Cada máquina prueba con su propio hardware; la sección "Comparar equipos" junta ambos. `GET /api/comparar` da lo mismo en JSON.
 - API del panel (úsala tú, es barata en tokens):
   - Resumen compacto:  `curl -s http://192.168.50.175:8090/api/resumen | jq -r .texto`
   - Estado completo:   `curl -s http://192.168.50.175:8090/api/estado | jq '{lab, pendientes: [.pendientes[].archivo], gpu, ram}'`
