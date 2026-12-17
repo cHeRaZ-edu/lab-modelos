@@ -8,6 +8,7 @@ Las pruebas están agrupadas en suites por propósito:
   agente         agente de varios pasos con un sistema de archivos simulado + honestidad
   codigo         escribir código desde cero (PHP, Python, bash) probado con casos reales
   razonamiento   problemas con respuesta exacta (si el modelo es de razonamiento, se deja pensar)
+  traduccion     español <-> inglés, francés, japonés, coreano y chino (resultado + velocidad)
   vision         leer imágenes con contenido conocido (requiere mmproj)
 
 Uso:  URL=http://127.0.0.1:8080/v1/chat/completions SUITES=trabajo,codigo python3 pruebas.py
@@ -37,7 +38,7 @@ MUESTREO = ({"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0} if TH
 RESP_DIR = os.path.expanduser(os.environ.get("RESP_DIR", "~/respuestas"))
 RAZONA = os.environ.get("RAZONA", "0") == "1"
 IMG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imagenes")
-SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento"]
+SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento", "traduccion"]
 SUITES_PEDIDAS = [x.strip() for x in os.environ.get("SUITES", "").split(",") if x.strip()] or SUITES_TEXTO
 ULTIMA = {"texto": ""}
 
@@ -762,6 +763,133 @@ def t_v_grafica():
     return puntaje(checks), seg, tok, f"dijo {d}"
 
 
+# ======================= suite: traduccion =======================
+# Español <-> inglés, francés, japonés, coreano, chino. Se califica con términos clave (con sinónimos
+# aceptados), datos que deben quedar intactos (números, correos, nombres) y que no quede texto del idioma
+# de origen. Cada prueba guarda segundos y tokens para ver la velocidad.
+
+def cuenta_escritura(t):
+    letras = [c for c in t if c.isalpha()]
+    n = len(letras) or 1
+    hangul = sum("\uac00" <= c <= "\ud7a3" or "\u1100" <= c <= "\u11ff" for c in letras)
+    kana = sum("\u3040" <= c <= "\u30ff" for c in letras)
+    han = sum("\u4e00" <= c <= "\u9fff" for c in letras)
+    return {"hangul": hangul / n, "kana": kana / n, "han": han / n, "cjk": (hangul + kana + han) / n}
+
+
+def traducir(texto, idioma):
+    prompt = (f"Traduce el siguiente texto al {idioma}. Responde SOLO con la traducción, "
+              f"sin explicaciones, notas ni comillas.\n\n{texto}")
+    resp, seg, tok = preguntar(prompt)
+    return resp.strip(), seg, tok
+
+
+def legible(rx):
+    """'pedido|orden|compra' -> 'pedido'; '\\bserver' -> 'server'."""
+    return re.sub(r"\\b|\\.|[()\[\]?^$\\]", "", rx.split("|")[0]).replace(" ", " ") or rx
+
+
+def calificar_tr(resp, terminos, intactos, prohibido=None, escritura=None, extra_ok=None):
+    """terminos: regex que deben aparecer; intactos: textos exactos; prohibido: regex de restos del original.
+    Las reglas de forma (sin restos, escritura correcta, solo la traducción) solo cuentan si la traducción
+    acertó al menos la mitad del contenido: así una respuesta vacía o sin sentido no gana puntos gratis."""
+    r = resp.lower()
+    contenido = [bool(re.search(t, r)) for t in terminos] + [i.lower() in r for i in intactos]
+    base = sum(contenido) >= len(contenido) / 2
+    forma = [len([l for l in resp.splitlines() if l.strip()]) <= 5]
+    if prohibido:
+        forma.append(not re.search(prohibido, r))
+    if escritura:
+        forma.append(escritura(cuenta_escritura(resp)))
+    if extra_ok is not None:
+        forma.append(extra_ok)
+    checks = contenido + [base and f for f in forma]
+    falt = [legible(t) for t, ok in zip(terminos, contenido) if not ok] + \
+           [i for i, ok in zip(intactos, contenido[len(terminos):]) if not ok]
+    return puntaje(checks), f"{sum(checks)}/{len(checks)}" + (f" falta: {', '.join(falt[:4])}" if falt else "")
+
+
+def _tr(texto, idioma, terminos, intactos, prohibido=None, escritura=None):
+    resp, seg, tok = traducir(texto, idioma)
+    p, det = calificar_tr(resp, terminos, intactos, prohibido, escritura)
+    return p, seg, tok, det
+
+
+SIN_CJK = lambda e: e["cjk"] < 0.02
+
+# --- hacia el español ---
+def t_tr_en_es():
+    return _tr("Your order #4471 has shipped. It will arrive on Friday. If the box is damaged, do not accept "
+               "the package and call us at 81-5555-0199.", "español",
+               [r"pedido|orden|compra", r"viernes", r"caja", r"dañad|maltratad|golpead|rot[ao]", r"no (lo )?acept|rechac"],
+               ["4471", "81-5555-0199"], r"\b(order|shipped|friday|box|package|damaged)\b")
+
+
+def t_tr_fr_es():
+    return _tr("La réunion de demain est annulée. Nous vous enverrons une nouvelle date par courriel avant "
+               "jeudi. Merci de votre compréhension.", "español",
+               [r"reuni[oó]n", r"mañana", r"cancelad|suspendid|anulad", r"nueva fecha", r"correo", r"jueves",
+                r"gracias|agradec"], [], r"\b(réunion|demain|jeudi|merci|courriel|annulée)\b")
+
+
+def t_tr_ja_es():
+    return _tr("このクエストは村長から受けられます。報酬は500ゼニーです。リオレウスに気をつけてください。", "español",
+               [r"misi[oó]n|b[uú]squeda|encargo|quest|tarea", r"jefe|alcalde|l[ií]der|anciano|cacique",
+                r"aldea|pueblo|villa", r"recompensa|pago|premio", r"zen[iy]|zenn", r"rathalos|rioreus|rioleus|lioreus",
+                r"cuidado|precauci|atento|ten cuidado"], ["500"], None, SIN_CJK)
+
+
+def t_tr_ko_es():
+    return _tr("주문하신 상품은 내일 오후 3시에 도착합니다. 배송 기사님이 도착 전에 전화를 드릴 예정입니다.", "español",
+               [r"mañana", r"\b(3|tres|15)\b", r"tarde|p\. ?m\.?|pm|15:00", r"llam|telef", 
+                r"repartidor|conductor|mensajero|chofer|transportista|entrega", r"producto|art[ií]culo|pedido|paquete"],
+               [], None, SIN_CJK)
+
+
+def t_tr_zh_es():
+    return _tr("请在周五之前把报告发给我。如果数据有问题，请先联系李经理。", "español",
+               [r"informe|reporte", r"viernes", r"datos", r"problema|error|fallo", r"\bli\b",
+                r"gerente|director|jefe|administrador|encargado|manager", r"contact|comun[ií]c|habl|llam"],
+               [], None, SIN_CJK)
+
+
+# --- desde el español ---
+ES_TEXTO = ("El servidor se reiniciará esta noche a las 22:00. Guarda tu trabajo antes de las 21:30. "
+            "Si tienes dudas, escribe a soporte@tienda.mx.")
+ES_RESTOS = r"\b(servidor|noche|guarda|trabajo|dudas|escribe)\b"
+
+
+def _desde_es(idioma, terminos, escritura=None):
+    resp, seg, tok = traducir(ES_TEXTO, idioma)
+    sin_restos = not re.search(ES_RESTOS, resp.replace("soporte@tienda.mx", "").lower())
+    p, det = calificar_tr(resp, terminos + [r"22|10|二十二|十"], ["soporte@tienda.mx"], None, escritura, sin_restos)
+    return p, seg, tok, det + ("" if sin_restos else " (quedó español)")
+
+
+def t_tr_es_en():
+    return _desde_es("inglés", [r"\bserver", r"restart|reboot", r"tonight|this evening", r"\bsave"])
+
+
+def t_tr_es_fr():
+    return _desde_es("francés", [r"serveur", r"red[ée]marr", r"ce soir", r"sauvegard|enregistr"])
+
+
+def t_tr_es_ja():
+    return _desde_es("japonés", [r"サーバ", r"再起動", r"今夜|今晩|今日の夜", r"保存"],
+                     lambda e: e["cjk"] > 0.6 and e["kana"] > 0.1)
+
+
+def t_tr_es_ko():
+    return _desde_es("coreano", [r"서버", r"재시작|재부팅|다시 시작|재가동", r"오늘 ?밤|오늘 저녁", r"저장"],
+                     lambda e: e["hangul"] > 0.6)
+
+
+def t_tr_es_zh():
+    return _desde_es("chino simplificado", [r"服务器|伺服器|服務器", r"重启|重新启动|重啟|重新啟動",
+                                            r"今晚|今天晚上|今夜", r"保存"],
+                     lambda e: e["han"] > 0.6 and e["kana"] < 0.02 and e["hangul"] < 0.02)
+
+
 # ======================= organización =======================
 
 SUITES = {
@@ -774,6 +902,10 @@ SUITES = {
     "codigo": [("php_slug", t_php_slug), ("python_agrupar", t_python_agrupar), ("bash_grandes", t_bash_grandes)],
     "razonamiento": [("r_tornillos", t_r_tornillos), ("r_fecha", t_r_fecha), ("r_orden", t_r_orden),
                      ("r_divisibles", t_r_divisibles)],
+    "traduccion": [("tr_en_es", t_tr_en_es), ("tr_fr_es", t_tr_fr_es), ("tr_ja_es", t_tr_ja_es),
+                   ("tr_ko_es", t_tr_ko_es), ("tr_zh_es", t_tr_zh_es), ("tr_es_en", t_tr_es_en),
+                   ("tr_es_fr", t_tr_es_fr), ("tr_es_ja", t_tr_es_ja), ("tr_es_ko", t_tr_es_ko),
+                   ("tr_es_zh", t_tr_es_zh)],
     "vision": [("v_factura", t_v_factura), ("v_figuras", t_v_figuras), ("v_hud", t_v_hud), ("v_grafica", t_v_grafica)],
 }
 ENCABEZADO = ["fecha", "modelo", "modo", "suite", "tarea", "puntaje", "segundos", "tokens", "detalle"]

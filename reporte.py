@@ -16,12 +16,12 @@ BENCH = os.path.join(LAB, "bench.csv")
 SALIDA = os.path.join(LAB, "REPORTE.md")
 FICHAS = os.path.join(LAB, "fichas.json")
 
-SUITES = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento", "vision"]
+SUITES = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento", "traduccion", "vision"]
 CORTO_SUITE = {"trabajo": "trabajo", "instrucciones": "instruc", "contexto": "contexto", "agente": "agente",
-               "codigo": "código", "razonamiento": "razona", "vision": "visión"}
+               "codigo": "código", "razonamiento": "razona", "traduccion": "traduc", "vision": "visión"}
 # lo que el modelo dice ser (tipo de su ficha) -> la suite que lo mide
 ESPECIALIDAD = {"visión": "vision", "código": "codigo", "razonamiento": "razonamiento",
-                "agente": "agente", "matemáticas": "razonamiento"}
+                "agente": "agente", "matemáticas": "razonamiento", "traducción": "traduccion"}
 NO_EVALUABLE = ["audio", "médico", "imagen", "embeddings"]
 
 
@@ -59,9 +59,13 @@ def datos():
     mods = {}
     for (modelo, modo, suite, tarea), r in ultimo.items():
         m = mods.setdefault((modelo, modo), {"modelo": modelo, "modo": modo, "tareas": {}, "por_suite": {},
-                                              "seg": 0.0, "fecha": ""})
+                                              "vel": {}, "seg": 0.0, "fecha": ""})
         p = None if r["puntaje"] == "" else float(r["puntaje"])
-        m["tareas"][tarea] = {"p": p, "detalle": r["detalle"], "seg": float(r["segundos"] or 0), "suite": suite}
+        seg_t, tok_t = float(r["segundos"] or 0), int(float(r.get("tokens") or 0))
+        m["tareas"][tarea] = {"p": p, "detalle": r["detalle"], "seg": seg_t, "tokens": tok_t, "suite": suite}
+        v = m["vel"].setdefault(suite, [0.0, 0])
+        v[0] += seg_t
+        v[1] += tok_t
         m["por_suite"].setdefault(suite, [])
         if p is not None:
             m["por_suite"][suite].append(p)
@@ -70,6 +74,9 @@ def datos():
     salida = []
     for m in mods.values():
         m["suites"] = {s: round(100 * sum(ps) / len(ps), 1) for s, ps in m.pop("por_suite").items() if ps}
+        # velocidad por suite: segundos totales y tokens generados por segundo
+        m["suite_vel"] = {s: {"seg": round(sg, 1), "tps": round(tk / sg, 1) if sg else None}
+                          for s, (sg, tk) in m.pop("vel").items()}
         # general = promedio de suites (cada suite pesa igual, no importa cuántas pruebas tenga)
         m["prom"] = round(sum(m["suites"].values()) / len(m["suites"]), 1) if m["suites"] else 0.0
         b = bench.get(m["modelo"], {})
@@ -82,7 +89,7 @@ def datos():
     probados = {m["modelo"] for m in salida}
     for nombre, b in bench.items():
         if nombre and nombre not in probados:
-            salida.append({"modelo": nombre, "modo": "-", "tareas": {}, "suites": {}, "seg": 0,
+            salida.append({"modelo": nombre, "modo": "-", "tareas": {}, "suites": {}, "suite_vel": {}, "seg": 0,
                            "fecha": b.get("fecha", ""), "prom": 0.0, "tamano_gb": b.get("tamano_gb", "?"),
                            "pp512": b.get("pp512", "?"), "tg128": b.get("tg128", "?"),
                            "vram_mib": b.get("vram_mib", "?"), "ram_mib": b.get("ram_mib", "?"),
@@ -103,7 +110,8 @@ def perfil_txt(m):
     for s in SUITES:
         if s in m.get("suites", {}):
             estrella = "★" if s in m.get("especialidad", []) else ""
-            partes.append(f"{estrella}{CORTO_SUITE[s]} {m['suites'][s]:.0f}")
+            v = m.get("suite_vel", {}).get(s) or {}
+            partes.append(f"{estrella}{CORTO_SUITE[s]} {m['suites'][s]:.0f}" + (f" ({v['seg']:.0f}s)" if v.get("seg") else ""))
     return " · ".join(partes)
 
 
@@ -114,6 +122,15 @@ def origen_txt(m):
     t = ",".join(f.get("tipos") or [])
     d = f" ← {f['deriva_de']}" if f.get("deriva_de") else ""
     return f" | tipo {t} | de {f.get('autor')}{d}"
+
+
+def celda(t):
+    if t is None:
+        return "·"
+    if t["p"] is None:
+        return "—"
+    p = t["p"] * 100
+    return "✅" if p >= 99.5 else ("❌" if p <= 0.5 else f"{p:.0f}%")
 
 
 def celda_suite(m, s):
@@ -178,6 +195,18 @@ def generar():
                 top = sorted(con, key=lambda m: (-m["suites"][s], -float(m["tg128"]) if
                                                  str(m["tg128"]).replace(".", "").isdigit() else 0))[:3]
                 lin.append(f"- **{CORTO_SUITE[s]}**: " + ", ".join(f"{nombre_corto(m)} {m['suites'][s]:.0f}%" for m in top))
+        tr = [m for m in ds if "traduccion" in m.get("suites", {})]
+        if tr:
+            pares = ["tr_en_es", "tr_fr_es", "tr_ja_es", "tr_ko_es", "tr_zh_es",
+                     "tr_es_en", "tr_es_fr", "tr_es_ja", "tr_es_ko", "tr_es_zh"]
+            lin += ["", "## Traducción (resultado y velocidad)", "",
+                    "| Modelo | " + " | ".join(p[3:].replace("_", "→") for p in pares) + " | total | t/s |",
+                    "|---|" + "---|" * (len(pares) + 2)]
+            for m in sorted(tr, key=lambda m: -m["suites"]["traduccion"]):
+                v = m["suite_vel"].get("traduccion", {})
+                cel = [celda(m["tareas"].get(p)) for p in pares]
+                lin.append(f"| {nombre_corto(m)} | " + " | ".join(cel) +
+                           f" | **{m['suites']['traduccion']:.0f}%** {v.get('seg', 0):.0f}s | {v.get('tps') or '?'} |")
         ne = [m for m in ds if m.get("no_evaluado")]
         if ne:
             lin += ["", "## No evaluado (estas pruebas no miden eso)", ""]

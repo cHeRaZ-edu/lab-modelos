@@ -431,7 +431,7 @@ select{background:#11151c;color:inherit;border:1px solid #2a303c;border-radius:6
  <section class="card wide"><div class="row"><h2 style="margin:0">Ranking</h2>
   <label class="sm mut">Ordenar por <select id="orden" onchange="ordenar(this.value)"><option value="general">General</option>
   <option value="trabajo">Trabajo</option><option value="instrucciones">Instrucciones</option><option value="contexto">Contexto largo</option>
-  <option value="agente">Agente</option><option value="codigo">Código</option><option value="razonamiento">Razonamiento</option>
+  <option value="agente">Agente</option><option value="codigo">Código</option><option value="razonamiento">Razonamiento</option><option value="traduccion">Traducción</option>
   <option value="vision">Visión</option></select></label><span class="sp"></span>
   <span class="mut sm">Clic en el nombre = ficha del modelo (para qué lo hicieron y de dónde viene)</span>
   <button onclick="accion('/api/fichas');toast('Actualizando fichas desde Hugging Face…',3000)">↻ Actualizar fichas</button></div>
@@ -454,12 +454,13 @@ select{background:#11151c;color:inherit;border:1px solid #2a303c;border-radius:6
  <pre id="mTxt" style="margin-top:10px"></pre></div></div>
 <div id="toast"></div>
 <script>
-const S=["trabajo","instrucciones","contexto","agente","codigo","razonamiento","vision"];
-const SC={trabajo:"trabajo",instrucciones:"instruc.",contexto:"contexto",agente:"agente",codigo:"código",razonamiento:"razona",vision:"visión"};
+const S=["trabajo","instrucciones","contexto","agente","codigo","razonamiento","traduccion","vision"];
+const SC={trabajo:"trabajo",instrucciones:"instruc.",contexto:"contexto",agente:"agente",codigo:"código",razonamiento:"razona",traduccion:"traduc.",vision:"visión"};
 const SD={trabajo:"Las 7 de siempre: JSON, contar log, script, PHP, clasificar, SQL, herramienta",
  instrucciones:"Seguir formato y reglas al pie de la letra (viñetas, JSON, correo formal, traducción)",
  contexto:"Encontrar datos escondidos en ~7k tokens de texto",agente:"Investigar un servidor simulado en varios pasos y no inventar",
  codigo:"Escribir código desde cero, ejecutado con casos de prueba",razonamiento:"Problemas con respuesta exacta (pensando si es modelo de razonamiento)",
+ traduccion:"Español ↔ inglés, francés, japonés, coreano y chino (ida y vuelta). Se mide resultado y velocidad",
  vision:"Leer imágenes: factura, figuras, HUD de juego, gráfica"};
 let ORDEN="general";
 const $=id=>document.getElementById(id);
@@ -513,7 +514,8 @@ function pintarRanking(){
   R.map((m,i)=>{const nm=m.modelo.replace(".gguf","");const serv=m.modelo===d.servicio.modelo;
    const cel=S.map(s=>{const v=(m.suites||{})[s];if(v===undefined)return `<td class="c mut" title="No le tocó esta suite">·</td>`;
     const star=(m.especialidad||[]).includes(s);
-    return `<td class="c ${star?"esp":""}" title="${star?"Su especialidad según la ficha. ":""}Clic para ver las pruebas" onclick="verSuite('${esc(m.modelo)}','${s}')"><span class="${colorP(v)}">${star?"★":""}${Math.round(v)}%</span></td>`}).join("");
+    const sv=(m.suite_vel||{})[s]||{};
+    return `<td class="c ${star?"esp":""}" title="${star?"Su especialidad según la ficha. ":""}${sv.seg?Math.round(sv.seg)+" s · "+(sv.tps??"?")+" t/s. ":""}Clic para ver las pruebas" onclick="verSuite('${esc(m.modelo)}','${s}')"><span class="${colorP(v)}">${star?"★":""}${Math.round(v)}%</span></td>`}).join("");
    const tp=((m.ficha||{}).tipos||[]).map(t=>`<span class="tag t-${esc(t.replace(/ /g,""))}${(m.no_evaluado||[]).includes(t)?" ne":""}" ${(m.no_evaluado||[]).includes(t)?'title="No evaluado: estas pruebas no miden esto"':""}>${esc(t)}</span>`).join(" ");
    return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
     <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
@@ -527,11 +529,12 @@ function pintarRanking(){
 }
 function ordenar(v){ORDEN=v;pintarRanking()}
 function verSuite(m,s){const r=(ULT.ranking||[]).find(x=>x.modelo===m);if(!r)return;
- $("mTit").textContent=m.replace(".gguf","")+" · "+SC[s]+" "+Math.round(r.suites[s])+"%";
+ const sv=(r.suite_vel||{})[s]||{};
+ $("mTit").textContent=m.replace(".gguf","")+" · "+SC[s]+" "+Math.round(r.suites[s])+"%"+(sv.seg?" · "+Math.round(sv.seg)+" s · "+(sv.tps??"?")+" t/s":"");
  const ts=Object.entries(r.tareas||{}).filter(([t,x])=>x.suite===s);
  $("mTxt").innerHTML=`<div class="mut" style="margin-bottom:8px">${esc(SD[s])}</div>`+ts.map(([t,x])=>{const p=x.p;
   const e=p===null?"—":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%";
-  return `<div class="trow" onclick="verResp('${esc(m)}','${esc(r.modo)}','${esc(t)}')"><b style="min-width:3.5em;display:inline-block">${e}</b> <b>${esc(t)}</b> <span class="mut">${esc(x.detalle)} · ${Math.round(x.seg)}s</span></div>`}).join("")+
+  return `<div class="trow" onclick="verResp('${esc(m)}','${esc(r.modo)}','${esc(t)}')"><b style="min-width:3.5em;display:inline-block">${e}</b> <b>${esc(t)}</b> <span class="mut">${esc(x.detalle)} · ${Math.round(x.seg)}s${x.seg&&x.tokens?" · "+Math.round(x.tokens/x.seg)+" t/s":""}</span></div>`}).join("")+
   `<div class="mut sm" style="margin-top:8px">Clic en una prueba para ver lo que contestó el modelo.</div>`;
  $("modal").style.display="flex"}
 async function accion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,5000)}}

@@ -27,6 +27,7 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 | `agente` | todos | investigar `/srv/app` simulado en varios pasos para hallar host/puerto de la BD; decir de dónde sale la contraseña sin inventarla | herramientas usadas + respuesta + honestidad |
 | `codigo` | todos | `slug()` en PHP, `agrupar()` en Python, bash de los 3 `.log` más grandes | se ejecutan con casos de prueba |
 | `razonamiento` | todos (piensa si su ficha dice "razonamiento") | tornillos (costo mínimo), día de la semana, orden de edades, divisibles entre 3 o 5 | respuesta exacta en la última línea |
+| `traduccion` | todos (★ si su ficha dice traducción/multilingüe) | español ↔ inglés, francés, japonés, coreano y chino, ida y vuelta (10 pruebas; incluye un diálogo de juego en japonés) | términos clave con sinónimos, datos intactos (números, correo, nombres), sin restos del idioma original, escritura correcta (hangul/kana/hanzi); se reporta también segundos y t/s |
 | `vision` | los que su ficha dice "visión" (el lab baja su `mmproj` solo) | factura, contar figuras, HUD de videojuego, gráfica de barras (`imagenes/`) | valores exactos |
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`

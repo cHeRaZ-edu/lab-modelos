@@ -37,6 +37,7 @@ TIPOS = [
     ("agente", r"agent|tool[-_ ]?use|function[-_ ]?calling|tool[-_ ]?calling"),
     ("médico", r"medical|medgemma|clinical|biomed|(^|[-_/])med"),
     ("matemáticas", r"(^|[-_ ])math"),
+    ("traducción", r"translat|traduc|multilingual|nllb|madlad|seamless|(^|[-_ ])mt([-_ ]|$)"),
     ("embeddings", r"embedding|sentence-similarity|feature-extraction|rerank"),
     ("en dispositivo", r"on-device|edge|mobile|executorch"),
 ]
@@ -174,11 +175,11 @@ def ficha(repo):
     }
 
 
-SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento"]
+SUITES_TEXTO = ["trabajo", "instrucciones", "contexto", "agente", "codigo", "razonamiento", "traduccion"]
 # tipos que estas pruebas NO pueden medir: se marcan "no evaluado" en vez de descartar el modelo
 NO_EVALUABLE = ["audio", "médico", "imagen", "embeddings", "matemáticas"]
 ESPECIALIDAD = {"visión": "vision", "código": "codigo", "razonamiento": "razonamiento",
-                "agente": "agente", "matemáticas": "razonamiento"}
+                "agente": "agente", "matemáticas": "razonamiento", "traducción": "traduccion"}
 
 
 def suites_para(tipos):
