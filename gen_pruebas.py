@@ -166,13 +166,41 @@ def anotar(w, modelo, tipo, config, prueba, puntaje, seg, vram, detalle, archivo
 # ---------------------------------------------------------------- generar imágenes
 
 def imagen_plana(ruta):
-    """True si la imagen salió de un solo color (típico de un fallo: negra, gris o NaN)."""
+    """True si la imagen salió de un solo color (típico de un fallo: negra, gris o NaN).
+    Sin PIL (python3-pil) no se puede revisar: se deja pasar y que el juez decida."""
     try:
         from PIL import Image, ImageStat
+    except ImportError:
+        return False
+    try:
         with Image.open(ruta) as im:
             return max(ImageStat.Stat(im.convert("L")).stddev) < 4
     except Exception:
-        return True
+        return True          # el archivo no se puede abrir: sí es una falla
+
+
+def revisar_planas():
+    """Vuelve a revisar las imágenes marcadas como 'plana'. Si en realidad no lo son (p. ej. se marcaron
+    porque faltaba PIL), quedan pendientes de juez sin tener que generarlas otra vez."""
+    if not os.path.exists(CSV):
+        return 0
+    with open(CSV, newline="") as f:
+        filas = list(csv.DictReader(f))
+    n = 0
+    for x in filas:
+        if x["tipo"] == "imagen" and x["detalle"].startswith("imagen plana") and x["archivo"]:
+            ruta = os.path.join(SALIDAS, x["archivo"])
+            if os.path.exists(ruta) and not imagen_plana(ruta):
+                x["puntaje"], x["detalle"] = "", "pendiente de juez"
+                n += 1
+    if n:
+        with open(CSV + ".tmp", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=ENCABEZADO)
+            w.writeheader()
+            w.writerows(filas)
+        os.replace(CSV + ".tmp", CSV)
+    print(f"revisión de imágenes 'planas': {n} recuperada(s) para el juez")
+    return 0
 
 
 ESENCIALES = {"--diffusion-model", "--vae", "--llm"}          # archivos: nunca se quitan
@@ -407,6 +435,8 @@ def main():
             return 2
         print(f"== {a[1]} ({r['tipo']}) en {EQUIPO} ==")
         return correr_imagen(a[1], r) if r["tipo"] == "imagen" else correr_stt(a[1], r)
+    if a[:1] == ["--revisar-planas"]:
+        return revisar_planas()
     if a[:1] == ["--juzgar"] and len(a) > 1:
         return juzgar(a[1], a[2] if len(a) > 2 else "?")
     print(__doc__)

@@ -81,6 +81,7 @@ for id in "${PEND[@]}"; do
 done
 
 # ---- juez: un modelo de visión califica las imágenes pendientes ----
+python3 "$LAB/gen_pruebas.py" --revisar-planas 2>&1 | tee -a "$LOG"
 if [ -f "$LAB/gen_resultados.csv" ] && grep -q ',imagen,.*,pendiente de juez' "$LAB/gen_resultados.csv"; then
   JUEZ="${GEN_JUEZ_MODELO:-$(find "$MODELS" -maxdepth 2 -name 'Qwen3.5-4B-Q4_K_M.gguf' 2>/dev/null | head -1)}"
   MMP="${GEN_JUEZ_MMPROJ:-$(find "$MODELS/mmproj" -path '*Qwen3.5-4B*' -name '*mmproj*.gguf' 2>/dev/null | sort | head -1)}"
