@@ -26,6 +26,7 @@ LOG = os.path.join(LAB, "lab.log")
 ESTADO = os.path.join(LAB, "estado.json")
 TAREA = os.path.join(LAB, ".tarea")
 RESP = os.path.join(LAB, "respuestas")
+FICHAS = os.path.join(LAB, "fichas.json")
 UNIDAD_SERVICIO = os.environ.get("PANEL_UNIDAD", "/etc/systemd/system/llama-server.service")
 PUERTO = int(os.environ.get("PANEL_PUERTO", "8090"))
 
@@ -116,9 +117,42 @@ def pendientes(e=None):
         if f"local|{g['rel']}" in h:
             continue
         pend.append({"repo": "local", "archivo": g["rel"], "extra": "", "origen": "carpeta"})
+    fx = leer_fichas()
     for p in pend:
         p["actual"] = es_actual(p["archivo"], e)
+        p["tipos"] = (fx["por_repo"].get(p["repo"]) or {}).get("tipos", [])
     return pend
+
+
+def leer_fichas():
+    try:
+        d = json.loads(leer(FICHAS, "{}") or "{}")
+    except ValueError:
+        d = {}
+    d.setdefault("por_repo", {})
+    d.setdefault("archivos", {})
+    return d
+
+
+def ficha_api(q):
+    fx = leer_fichas()
+    repo = q.get("repo", [""])[0] or fx["archivos"].get(os.path.basename(q.get("modelo", [""])[0]), "")
+    f = fx["por_repo"].get(repo)
+    if not f:
+        return 404, {"error": "sin ficha todavía (se crean al buscar/probar; o pica 'Actualizar fichas')", "repo": repo}
+    return 200, f
+
+
+ACTUALIZANDO = {"proc": None}
+
+
+def actualizar_fichas(_):
+    p = ACTUALIZANDO["proc"]
+    if p and p.poll() is None:
+        return 200, {"ok": True, "ya_corriendo": True}
+    ACTUALIZANDO["proc"] = subprocess.Popen([sys.executable, os.path.join(LAB, "fichas.py")],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 200, {"ok": True}
 
 
 def modelo_servicio():
@@ -316,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.enviar(200, estado())
             if u.path == "/api/resumen":
                 return self.enviar(200, {"texto": reporte.resumen()})
+            if u.path == "/api/ficha":
+                return self.enviar(*ficha_api(q))
             if u.path == "/api/respuesta":
                 return self.enviar(*respuesta(q))
             if u.path == "/api/candidatos":
@@ -330,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.enviar(500, {"error": str(e)})
 
     def do_POST(self):
-        acciones = {"/api/cola/agregar": agregar, "/api/cola/quitar": quitar, "/api/repetir": repetir,
+        acciones = {"/api/fichas": actualizar_fichas, "/api/cola/agregar": agregar, "/api/cola/quitar": quitar, "/api/repetir": repetir,
                     "/api/borrar": borrar_modelo, "/api/correr": correr, "/api/detener": detener}
         fn = acciones.get(urllib.parse.urlparse(self.path).path)
         if not fn:
@@ -360,6 +396,7 @@ main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
 .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 10px;font-weight:600}
 .wide{grid-column:1/-1}
+a{color:var(--txt);text-decoration:none;border-bottom:1px dashed #4b5263}a:hover{color:var(--acc);border-color:var(--acc)}
 .big{font-size:18px;font-weight:600;word-break:break-all}.mut{color:var(--mut)}.sm{font-size:12px}
 .bar{height:8px;background:#0b0d11;border-radius:4px;overflow:hidden;margin:4px 0 8px}.bar>i{display:block;height:100%;background:var(--acc)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -378,6 +415,9 @@ pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:10
 #modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
 #modal .card{max-width:900px;width:100%;max-height:85vh;display:flex;flex-direction:column}#modal pre{max-height:none;flex:1}
 @media(max-width:640px){header{flex-wrap:wrap;gap:8px}header h1{font-size:15px}.hide-m{display:none}main{padding:10px}}
+.t-visión{background:#1d2b4a;color:#79a8ff}.t-audio{background:#3a2342;color:#e18cf0}.t-código{background:#1e3b2c;color:#56d38a}
+.t-razonamiento{background:#3d3118;color:#e3b341}.t-agente{background:#123a3a;color:#4fd1c5}.t-médico{background:#4a1d22;color:#ff8a8a}
+.t-imagen{background:#3a2342;color:#e18cf0}.t-endispositivo{background:#262b36;color:#8b93a7}
 #toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f6feb;padding:8px 14px;border-radius:6px;display:none;z-index:20}
 </style></head><body>
 <header><h1>🧪 Lab de modelos · Dell GTX 1050</h1><span id="pill" class="pill off">…</span><span class="sp"></span>
@@ -385,7 +425,10 @@ pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:10
 <main>
  <section class="card"><h2>Ahora</h2><div id="ahora">cargando…</div></section>
  <section class="card"><h2>Hardware</h2><div id="hw"></div></section>
- <section class="card wide"><h2>Ranking</h2><div class="tw" id="ranking"></div></section>
+ <section class="card wide"><div class="row"><h2 style="margin:0">Ranking</h2><span class="sp"></span>
+  <span class="mut sm">Clic en el nombre = ficha del modelo (para qué lo hicieron y de dónde viene)</span>
+  <button onclick="accion('/api/fichas');toast('Actualizando fichas desde Hugging Face…',3000)">↻ Actualizar fichas</button></div>
+  <div class="tw" id="ranking" style="margin-top:10px"></div></section>
  <section class="card"><h2>Cola (pendientes)</h2><div id="cola" class="list"></div>
   <h2 style="margin-top:14px">Agregar modelo</h2>
   <div class="row"><input id="fRepo" placeholder="autor/repo-GGUF" style="flex:2">
@@ -447,7 +490,9 @@ async function refrescar(){
    const cel=T.map(t=>{const x=(m.tareas||{})[t];if(!x)return `<td class="c mut">·</td>`;
     const p=x.p;const s=p===null?"—":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%";
     return `<td class="c" title="${esc(x.detalle)}" onclick="verResp('${esc(m.modelo)}','${esc(m.modo)}','${t}')">${s}</td>`}).join("");
-   return `<tr><td>${i+1}</td><td>${esc(nm)} ${serv?'<span class="tag">servicio</span>':""}</td>
+   const tp=((m.ficha||{}).tipos||[]).map(t=>`<span class="tag t-${esc(t.replace(/ /g,""))}">${esc(t)}</span>`).join(" ");
+   return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
+    <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
     <td class="n"><b class="${m.fallo_carga?"bad":m.prom>=80?"ok":m.prom>=60?"warn":"bad"}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>
     <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td>${esc(m.modo_hw)}</td>
     <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td>${cel}<td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
@@ -456,7 +501,7 @@ async function refrescar(){
    <div class="mut sm" style="margin-top:6px">Clic en una celda para ver la respuesta del modelo. Pasa el mouse para ver el detalle.</div>`
   :`<span class="mut">Todavía no hay resultados.</span>`;
  const P=d.pendientes;
- $("cola").innerHTML=P.length?P.map(p=>`<div><span><span class="tag">${p.origen==="carpeta"?"carpeta":"cola"}</span> ${esc(p.repo==="local"?"":p.repo+" · ")}<b>${esc(p.archivo)}</b>${p.extra?` <span class="mut sm">${esc(p.extra)}</span>`:""}</span>
+ $("cola").innerHTML=P.length?P.map(p=>`<div><span><span class="tag">${p.origen==="carpeta"?"carpeta":"cola"}</span> ${esc(p.repo==="local"?"":p.repo+" · ")}<b>${esc(p.archivo)}</b>${(p.tipos||[]).filter(t=>t!=="chat").map(t=>` <span class="tag t-${esc(t.replace(/ /g,""))}">${esc(t)}</span>`).join("")}${p.extra?` <span class="mut sm">${esc(p.extra)}</span>`:""}</span>
   ${p.actual?'<span class="pill on">probando</span>':`<button class="d" onclick='quitar(${JSON.stringify({repo:p.repo,archivo:p.archivo}).replace(/'/g,"&#39;")})'>Quitar</button>`}</div>`).join(""):`<span class="mut">Vacía. Agrega abajo, busca candidatos o deja un .gguf en ~/models.</span>`;
  const lg=$("log");const abajo=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;lg.textContent=d.log.join("\n");if(abajo)lg.scrollTop=lg.scrollHeight;
 }
@@ -479,6 +524,22 @@ async function buscar(){const b=$("bBuscar");b.disabled=true;$("cands").innerHTM
   $("cands").innerHTML=C.length?C.map(c=>`<div><span><b>${esc(c.repo)}</b><br><span class="mut sm">${esc(c.archivo)} · ${c.gb} GB · ${c.moe?"MoE":"denso"}${c.gb>3.3?" · GPU+RAM":""} · ${c.descargas} descargas · ${esc(c.creado)}</span></span>
    <button class="p" onclick='agregar(${JSON.stringify(c.repo)},${JSON.stringify(c.archivo)},"");this.disabled=true;this.textContent="✓"'>Agregar</button></div>`).join(""):'<span class="mut">Nada nuevo que no se haya probado.</span>'}
  catch(e){$("cands").innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
+async function verFicha(m){$("mTit").textContent="Ficha · "+m.replace(".gguf","");$("mTxt").textContent="cargando…";$("modal").style.display="flex";
+ try{const f=await api("/api/ficha?modelo="+encodeURIComponent(m));
+  const lin=(f.linaje||[]).map((p,i)=>(i?"  ↑ "+p.rel+" de ":"  ")+p.repo).join("\n");
+  $("mTxt").textContent=`Modelo:       ${f.modelo}  (${f.autor})
+Tipo:         ${(f.tipos||[]).join(", ")}${f.pipeline?"   ["+f.pipeline+"]":""}
+${f.deriva_de?`Deriva de:    ${f.deriva_de}  (${f.deriva_rel})\n`:""}Licencia:     ${f.licencia||"?"}
+Arquitectura: ${f.arquitectura||"?"}${f.params_b?"   ·   "+f.params_b+" B parámetros":""}${f.contexto?"   ·   contexto "+f.contexto:""}
+Publicado:    ${f.creado||"?"}
+
+Linaje:
+${lin}
+
+Para qué lo hicieron (model card):
+${f.descripcion||"(el model card no trae descripción)"}
+
+${f.url}`}catch(e){$("mTxt").textContent=e.message}}
 async function verResp(m,modo,t){$("mTit").textContent=m.replace(".gguf","")+" · "+t;$("mTxt").textContent="cargando…";$("modal").style.display="flex";
  try{const j=await api("/api/respuesta?modelo="+encodeURIComponent(m)+"&modo="+encodeURIComponent(modo)+"&tarea="+t);
   const x=(ULT.ranking.find(r=>r.modelo===m)||{tareas:{}}).tareas[t];$("mTxt").textContent=(x?"Resultado: "+x.detalle+"\n\n":"")+j.texto}catch(e){$("mTxt").textContent=e.message}}

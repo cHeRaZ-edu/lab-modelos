@@ -14,6 +14,7 @@ LAB = os.path.expanduser("~/lab")
 RES = os.path.join(LAB, "resultados.csv")
 BENCH = os.path.join(LAB, "bench.csv")
 SALIDA = os.path.join(LAB, "REPORTE.md")
+FICHAS = os.path.join(LAB, "fichas.json")
 
 TAREAS = ["extraer_json", "contar_log", "log_script", "php_fix", "clasificar", "sql", "tool_call"]
 CORTO = {"extraer_json": "json", "contar_log": "contar", "log_script": "script",
@@ -25,6 +26,23 @@ def leer_csv(ruta):
         return []
     with open(ruta, newline="") as f:
         return list(csv.DictReader(f))
+
+
+def fichas():
+    try:
+        import json
+        with open(FICHAS) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    return d.get("por_repo", {}), d.get("archivos", {})
+
+
+def ficha_corta(modelo, por_repo, archivos):
+    f = por_repo.get(archivos.get(modelo, ""))
+    if not f:
+        return None
+    return {k: f.get(k) for k in ("repo", "modelo", "autor", "tipos", "deriva_de", "deriva_rel", "params_b")}
 
 
 def datos():
@@ -60,8 +78,20 @@ def datos():
                            "tg128": b.get("tg128", "?"), "vram_mib": b.get("vram_mib", "?"),
                            "ram_mib": b.get("ram_mib", "?"), "modo_hw": b.get("modo") or "?",
                            "fallo_carga": True})
+    por_repo, archivos = fichas()
+    for m in salida:
+        m["ficha"] = ficha_corta(m["modelo"], por_repo, archivos)
     salida.sort(key=lambda m: (-m["prom"], m["seg"]))
     return salida
+
+
+def origen_txt(m):
+    f = m.get("ficha")
+    if not f:
+        return ""
+    t = ",".join(f.get("tipos") or [])
+    d = f" ← {f['deriva_de']}" if f.get("deriva_de") else ""
+    return f" | tipo {t} | de {f.get('autor')}{d}"
 
 
 def celda(t):
@@ -92,7 +122,7 @@ def resumen():
                          for t in TAREAS)
         lin.append(f"{i}. {nombre_corto(m)} | {m['prom']:.0f}% | gen {m['tg128']} t/s, prompt {m['pp512']} t/s | "
                    f"{m['tamano_gb']}GB {m['modo_hw']} VRAM {m['vram_mib']} RAM {m['ram_mib']}MiB | "
-                   f"pruebas {m['seg']:.0f}s | aciertos {marcas}")
+                   f"pruebas {m['seg']:.0f}s | aciertos {marcas}{origen_txt(m)}")
         fallas = [f"{CORTO.get(t, t)}: {v['detalle']}" for t, v in m["tareas"].items()
                   if v["p"] is not None and v["p"] < 0.995]
         if fallas:
@@ -108,11 +138,13 @@ def generar():
         lin.append("Todavía no hay resultados.")
     else:
         lin += ["## Ranking", "",
-                "| # | Modelo | Puntaje | Gen t/s | Prompt t/s | GB | Modo | VRAM MiB | RAM MiB | Tiempo pruebas |",
-                "|---|---|---|---|---|---|---|---|---|---|"]
+                "| # | Modelo | Tipo | Deriva de | Puntaje | Gen t/s | Prompt t/s | GB | Modo | VRAM MiB | RAM MiB | Tiempo pruebas |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for i, m in enumerate(ds, 1):
             punt = "no cargó" if m.get("fallo_carga") else f"**{m['prom']:.0f}%**"
-            lin.append(f"| {i} | {nombre_corto(m)} | {punt} | {m['tg128']} | {m['pp512']} | "
+            fz = m.get("ficha") or {}
+            lin.append(f"| {i} | {nombre_corto(m)} | {', '.join(fz.get('tipos') or []) or '?'} | "
+                       f"{fz.get('deriva_de') or '-'} | {punt} | {m['tg128']} | {m['pp512']} | "
                        f"{m['tamano_gb']} | {m['modo_hw']} | {m['vram_mib']} | {m['ram_mib']} | {m['seg']:.0f} s |")
         lin += ["", "## Por tarea", "",
                 "| Modelo | " + " | ".join(CORTO[t] for t in TAREAS) + " |",

@@ -178,6 +178,7 @@ probar() {  # $1 = línea de la cola
 
   echo "$(date '+%F %R'),$nombre,$tam_gb,$pp,$tg,$vram,$ram,$modo" >> "$BENCH"
   echo "$clave" >> "$HECHOS"
+  python3 "$LAB/fichas.py" --mapa >/dev/null 2>&1
   python3 "$LAB/reporte.py" >/dev/null 2>&1
 
   if [ "$BORRAR_SI_MENOR" -gt 0 ]; then
@@ -194,6 +195,8 @@ if [ "$AUTO_DESCUBRIR" = 1 ]; then
   fase "buscando candidatos"
   "$PY" "$LAB/descubrir.py" >> "$LOG" 2>&1 || log "aviso: descubrir.py falló (sigo con la cola actual)"
 fi
+fase "fichas de modelos"
+python3 "$LAB/fichas.py" >> "$LOG" 2>&1 || log "aviso: fichas.py falló (sigo sin fichas nuevas)"
 
 hubo=0
 for _vuelta in 1 2 3 4 5; do          # repite por si agregaron modelos a la cola mientras corría

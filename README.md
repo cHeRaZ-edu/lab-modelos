@@ -8,6 +8,9 @@ Pensado para una Dell Inspiron 5577 con **GTX 1050 4 GB + 24 GB de RAM**, pero s
 - Los candidatos llegan solos: búsqueda en Hugging Face, cualquier `.gguf` que dejes en `~/models`, o a mano.
 - Modelos de hasta 3.3 GB van completos a la GPU; los más grandes (MoE tipo 35B-A3B) se reparten GPU + RAM.
 - Panel web en el puerto **8090** para ver qué está probando, resultados, cola y hardware.
+- **Ficha de cada modelo** (desde su model card en Hugging Face): para qué lo hicieron, de qué modelo deriva
+  (p. ej. Bonsai 2 9B ← Qwen3.5-9B), tipo (chat, visión, código, agente…), licencia, arquitectura y parámetros.
+  Un modelo que reprueba estas pruebas no es "malo": puede estar hecho para otra cosa (visión, audio, medicina).
 
 ## Pruebas
 
@@ -30,6 +33,7 @@ Pensado para una Dell Inspiron 5577 con **GTX 1050 4 GB + 24 GB de RAM**, pero s
 | `velocidad.py` | Mide prompt y generación (t/s) en el servidor |
 | `descubrir.py` | Busca GGUF nuevos en Hugging Face y los agrega a la cola |
 | `reporte.py` | Genera `REPORTE.md` y el resumen corto |
+| `fichas.py` | Linaje, propósito y tipo de cada modelo desde Hugging Face (`fichas.json`) |
 | `panel.py` | Panel web (solo Python estándar) |
 | `instalar.sh` | sudoers limitado, timer nocturno y servicio del panel |
 | `cola.ejemplo.txt` | Cola inicial (se copia a `cola.txt`) |
