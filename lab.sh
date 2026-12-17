@@ -31,6 +31,23 @@ flock -n 9 || { echo "Ya hay una corrida del laboratorio en curso."; exit 0; }
 
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 
+# Levanta llama-server para el modelo actual (usa variables de la función que llama). Deja ok=1 si respondió.
+arrancar_servidor() {
+  local capas="$1"
+  # shellcheck disable=SC2086
+  "$BIN/llama-server" -m "$archivo" $capas -fa "$FA" -c "$CTX" --parallel 1 \
+    --cache-type-k "$KV" --cache-type-v "$KV" --jinja $extra "${mmproj_args[@]}" \
+    --host 127.0.0.1 --port "$PORT" > "$LAB/logs/srv_${nombre%.gguf}.log" 2>&1 &
+  SRV_PID=$!
+  ok=0
+  for _ in $(seq 1 $((ESPERA_CARGA / 2))); do
+    curl -sf "localhost:$PORT/health" >/dev/null && { ok=1; return 0; }
+    kill -0 "$SRV_PID" 2>/dev/null || break
+    sleep 2
+  done
+  kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+}
+
 # mmproj (el "ojo" de los modelos de visión). Cada repo en su carpeta: unsloth usa el mismo nombre en todos.
 dir_mmproj() { echo "$MODELS/mmproj/${1//\//__}"; }
 buscar_mmproj() {
@@ -145,6 +162,14 @@ probar() {  # $1 = línea de la cola
   INICIO_MODELO=$(date +%s); ESTADO_MODELO="$patron"; fase "preparando"
   log "=== $repo ($patron) ==="
 
+  # ---- qué se le prueba: según su ficha (tipos de Hugging Face). Se decide ANTES de descargar ----
+  read -r suites razona < <(python3 "$LAB/fichas.py" --suites "$repo" 2>/dev/null \
+                            || echo "trabajo,instrucciones,contexto,agente,codigo,razonamiento,traduccion 0")
+  if [ "$suites" = "-" ]; then
+    log "SALTADO: su ficha dice que no es de chat (embeddings u otro): estas pruebas no aplican"
+    echo "$clave" >> "$HECHOS"; return 0
+  fi
+
   archivo="$(buscar_gguf "$patron")"
   if [ -z "$archivo" ]; then
     libre="$(df --output=avail -BG "$MODELS" | tail -1 | tr -dc '0-9')"
@@ -168,9 +193,6 @@ probar() {  # $1 = línea de la cola
   else modo="GPU+RAM"; ngl=""; fi
   log "archivo: $nombre (${tam_gb} GB) modo $modo"
 
-  # ---- qué se le prueba: según su ficha (tipos de Hugging Face) ----
-  read -r suites razona < <(python3 "$LAB/fichas.py" --suites "$repo" 2>/dev/null \
-                            || echo "trabajo,instrucciones,contexto,agente,codigo,razonamiento 0")
   mmproj_args=()
   if [[ ",$suites," == *",vision,"* ]]; then
     mmproj="$(buscar_mmproj "$repo")"
@@ -195,17 +217,13 @@ probar() {  # $1 = línea de la cola
 
   parar_servicio
   fase "cargando"
-  # shellcheck disable=SC2086
-  "$BIN/llama-server" -m "$archivo" $ngl -fa "$FA" -c "$CTX" --parallel 1 \
-    --cache-type-k "$KV" --cache-type-v "$KV" --jinja $extra "${mmproj_args[@]}" \
-    --host 127.0.0.1 --port "$PORT" > "$LAB/logs/srv_${nombre%.gguf}.log" 2>&1 &
-  SRV_PID=$!
-  ok=0
-  for _ in $(seq 1 $((ESPERA_CARGA / 2))); do
-    curl -sf "localhost:$PORT/health" >/dev/null && { ok=1; break; }
-    kill -0 "$SRV_PID" 2>/dev/null || break
-    sleep 2
-  done
+  arrancar_servidor "$ngl"
+  if [ "$ok" != 1 ] && [ "$modo" = GPU ]; then
+    # completo en GPU no cupo (el contexto y los buffers también ocupan VRAM): reintenta repartiendo con la RAM
+    log "no cupo completo en GPU; reintentando en GPU+RAM"
+    modo="GPU+RAM"; config="${config/#GPU /GPU+RAM }"
+    arrancar_servidor ""
+  fi
   vram="NA"; ram="NA"; pp="NA"; tg="NA"
   if [ "$ok" = 1 ]; then
     vram="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9')"; vram="${vram:-NA}"
@@ -223,7 +241,7 @@ probar() {  # $1 = línea de la cola
     log "ERROR: el servidor no cargó. Últimas líneas:"
     tail -5 "$LAB/logs/srv_${nombre%.gguf}.log" | tee -a "$LOG"
   fi
-  kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+  [ -n "$SRV_PID" ] && { kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; }; SRV_PID=""
 
   echo "$(date '+%F %R'),$nombre,$tam_gb,$pp,$tg,$vram,$ram,$modo,$EQUIPO,$config" >> "$BENCH"
   echo "$clave" >> "$HECHOS"
@@ -240,6 +258,7 @@ probar() {  # $1 = línea de la cola
 }
 
 estado
+php -m 2>/dev/null | grep -qi '^mbstring$' || log "AVISO: falta php-mbstring (la prueba php_slug fallará): sudo apt install -y php-mbstring php-intl"
 if [ "$AUTO_DESCUBRIR" = 1 ]; then
   fase "buscando candidatos"
   "$PY" "$LAB/descubrir.py" >> "$LOG" 2>&1 || log "aviso: descubrir.py falló (sigo con la cola actual)"

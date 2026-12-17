@@ -91,8 +91,25 @@ def leer_conf():
 # ---------------- detección ----------------
 
 def gpus():
+    """Lista de GPUs NVIDIA. Reintenta (nvidia-smi a veces tarda o falla un momento) y, si sigue sin
+    contestar pero el driver está cargado, usa lo último que se detectó en equipo.json: nunca debe
+    quedar "sin GPU" por un tropiezo, porque eso mandaría toda la corrida a CPU."""
+    for intento in range(3):
+        lista = _gpus()
+        if lista:
+            return lista
+        time.sleep(3)
+    if os.path.exists("/dev/nvidia0"):
+        previo = leer_guardado() or {}
+        if previo.get("hardware", {}).get("gpus"):
+            print("aviso: nvidia-smi no contestó; uso la GPU detectada antes", file=sys.stderr)
+            return previo["hardware"]["gpus"]
+    return []
+
+
+def _gpus():
     c, out = sh("nvidia-smi", "--query-gpu=name,memory.total,driver_version,compute_cap",
-                "--format=csv,noheader,nounits")
+                "--format=csv,noheader,nounits", timeout=30)
     if c != 0 or not out:
         c, out = sh("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits")
     lista = []

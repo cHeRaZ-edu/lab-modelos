@@ -183,9 +183,12 @@ ESPECIALIDAD = {"visión": "vision", "código": "codigo", "razonamiento": "razon
 
 
 def suites_para(tipos):
-    """Qué suites le tocan a un modelo según su ficha. Todo modelo de chat hace las de texto."""
+    """Qué suites le tocan a un modelo según su ficha. Todo modelo de chat hace las de texto;
+    uno de embeddings no conversa, así que no le toca ninguna aunque traiga otras etiquetas."""
     tipos = tipos or ["chat"]
-    suites = list(SUITES_TEXTO) if "chat" in tipos else []
+    if "embeddings" in tipos or "chat" not in tipos:
+        return []
+    suites = list(SUITES_TEXTO)
     if "visión" in tipos:
         suites.append("vision")
     return suites
@@ -265,7 +268,8 @@ def main():
         # uso en lab.sh:  read -r SUITES RAZONA < <(fichas.py --suites REPO)
         tipos = ficha_de_repo(args[1]).get("tipos") if len(args) > 1 and "/" in args[1] else None
         tipos = tipos or ["chat"]
-        print(",".join(suites_para(tipos)) or "trabajo", 1 if "razonamiento" in tipos else 0)
+        # "-" = no hay suites que le apliquen (embeddings, solo imagen): lab.sh lo salta sin descargarlo
+        print(",".join(suites_para(tipos)) or "-", 1 if "razonamiento" in tipos else 0)
         return
     if args and "/" in args[0]:
         print(json.dumps(ficha(args[0]), ensure_ascii=False, indent=1))
