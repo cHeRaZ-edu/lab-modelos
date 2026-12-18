@@ -268,28 +268,33 @@ def completar():
     hechos = [l.strip() for l in open(hechos_p)] if os.path.exists(hechos_p) else []
     cola = [l.split()[0] for l in open(cola_p) if l.strip() and not l.startswith("#")] if os.path.exists(cola_p) else []
     otra_vez = []
+    completos = []
     for mid in dict.fromkeys(h for h in hechos if h in CATALOGO):
-        quiere = pruebas_de(mid)
-        if not quiere:
+        hay = ya_probadas(mid)
+        if not hay:                       # marcado como hecho pero sin ningún resultado (tronó): otra vez completo
+            completos.append(mid)
+            print(f"  {mid}: marcado como hecho pero sin resultados, va completo")
             continue
-        falta = [p for p in quiere if p not in ya_probadas(mid)]
-        if falta and ya_probadas(mid):
+        quiere = pruebas_de(mid)
+        falta = [p for p in (quiere or []) if p not in hay]
+        if falta:
             otra_vez.append(mid)
             print(f"  {mid}: le faltan {', '.join(falta)}")
-    if not otra_vez:
+    if not otra_vez and not completos:
         print("nada que completar")
         return 0
+    todos = otra_vez + completos
     with open(hechos_p, "w") as f:
-        resto = [h for h in hechos if h and h not in otra_vez]
+        resto = [h for h in hechos if h and h not in todos]
         f.write("\n".join(resto) + ("\n" if resto else ""))
     with open(cola_p, "a") as f:
-        for mid in otra_vez:
+        for mid in todos:
             if mid not in cola:
                 f.write(mid + "\n")
     previos = open(FALTANTES).read().split() if os.path.exists(FALTANTES) else []
     with open(FALTANTES, "w") as f:
         f.write("\n".join(dict.fromkeys(previos + otra_vez)) + "\n")
-    print(f"{len(otra_vez)} modelo(s) a la cola; solo correrán las pruebas que les faltan")
+    print(f"{len(todos)} modelo(s) a la cola ({len(otra_vez)} solo con las pruebas que les faltan)")
     return 0
 
 
@@ -398,7 +403,7 @@ def revisar_planas():
 
 ESENCIALES = {"--diffusion-model", "--vae", "--llm", "--t5xxl"}          # archivos: nunca se quitan
 CON_VALOR = {"--cfg-scale", "--steps", "--type", "--sampling-method", "--sampler", "--flash-attn", "--sigmas",
-             "--model-args", "--flow-shift", "--video-frames", "--fps"} | ESENCIALES
+             "--model-args", "--flow-shift", "--video-frames", "--fps", "--scheduler"} | ESENCIALES
 ALIAS = {"--diffusion-fa": [["--flash-attn", "on"]], "--sampling-method": [["--sampler"]], "--llm": [["--text-encoder"]]}
 
 
@@ -612,8 +617,10 @@ def duracion_wav(ruta):
 
 
 def transcribir_audiocpp(cli, familia, modelo, wav, idioma, salida_txt):
+    """idioma=None para los que detectan el idioma solos (audio.cpp rechaza opciones que el modelo no tiene)."""
     p = subprocess.run([cli, "--task", "asr", "--family", familia, "--model", modelo, "--backend", "cuda",
-                        "--audio", wav, "--language", idioma, "--text-out", salida_txt, "--threads", HILOS],
+                        "--audio", wav, "--text-out", salida_txt, "--threads", HILOS] +
+                       (["--language", idioma] if idioma else []),
                        capture_output=True, text=True, timeout=600)
     if os.path.exists(salida_txt):
         return open(salida_txt, errors="ignore").read().strip()
@@ -650,7 +657,8 @@ def correr_stt(mid, r):
             with VramPico() as vram:
                 try:
                     if motor == "audiocpp":
-                        hip = transcribir_audiocpp(wh, r["familia"], modelo, wav, a["idioma"],
+                        hip = transcribir_audiocpp(wh, r["familia"], modelo, wav,
+                                                   None if r.get("sin_idioma") else a["idioma"],
                                                    os.path.join(carpeta, f"{aid}.salida.txt"))
                     else:
                         p = subprocess.run([wh, "-m", modelo, "-f", wav, "-l", a["idioma"], "-nt", "-np", "-t", HILOS],

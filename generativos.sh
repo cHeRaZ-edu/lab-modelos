@@ -83,6 +83,7 @@ for id in "${PEND[@]}"; do
   ESTADO_GEN="$TAREA" python3 "$LAB/gen_pruebas.py" --modelo "$id" 2>&1 | tee -a "$LOG"
   rc=${PIPESTATUS[0]}
   if [ "$rc" = 2 ]; then log "faltan los programas (bash ~/lab/compilar_generativos.sh) o archivos; no se marca como hecho"; continue; fi
+  if [ "$rc" != 0 ]; then log "ERROR: la prueba de $id tronó (código $rc, ver arriba); no se marca como hecho"; continue; fi
   echo "$id" >> "$HECHOS"
 done
 

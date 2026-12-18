@@ -53,12 +53,14 @@ Los tres son ggml como llama.cpp (GGUF, CUDA, sin PyTorch), así que funcionan t
 | Efectos | espada contra escudo, pasos en grava, explosión lejana (4 s, semilla 42) | sin calificación automática: se escuchan en el panel |
 
 - Catálogo de modelos: `python3 gen_modelos.py --lista` (Z-Image Turbo, FLUX.2/FLUX.3 klein, Qwen-Image 2.1 Turbo,
-  ERNIE-Image Turbo, SDXL Turbo, Wan 2.2 5B, Whisper, Qwen3-ASR, Parakeet, Kokoro, Supertonic 3, Qwen3-TTS,
+  ERNIE-Image Turbo, Krea 2 Turbo, SDXL Turbo, Wan 2.2 5B, Whisper, Qwen3-ASR, Parakeet, Kokoro, Supertonic 3,
+  Qwen3-TTS, Magpie TTS, Libra-TTS, Kitten TTS 2, Voxtral TTS,
   ACE-Step 1.5, HeartMuLa, Stable Audio 3 Small/Medium, Stable Audio SFX). La primera cola se arma según la VRAM de la máquina; se agrega o quita desde el panel.
   Para meter los nuevos a una cola que ya existe: `python3 gen_modelos.py --nuevos 6 >> cola_gen.txt` (solo imprime
   los que no están ni en la cola ni probados).
 - Cuando se agregan pruebas nuevas (p. ej. más prompts de imagen): `python3 gen_pruebas.py --completar` vuelve a
-  encolar los modelos ya probados y esos corren **solo** las pruebas que les faltan.
+  encolar los modelos ya probados y esos corren **solo** las pruebas que les faltan. También recupera los
+  que quedaron marcados como hechos sin ningún resultado (porque la prueba tronó).
 - Los modelos van en `~/models-gen` (aparte de `~/models`, para que el lab de texto no los tome).
 - Comparte el candado con el lab de texto: nunca corren los dos a la vez.
 - Los parámetros de `sd-cli` se adaptan solos a la versión compilada (p. ej. `--diffusion-fa` → `--flash-attn on`).

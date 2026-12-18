@@ -22,6 +22,7 @@ QWEN3VL_8B_TE = ("Qwen/Qwen3-VL-8B-Instruct-GGUF", "Qwen3VL-8B-Instruct-Q4_K_M.g
 MINISTRAL_TE = ("unsloth/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", "llm")  # ERNIE
 VAE_FLUX1 = ("Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors", "vae")
 VAE_FLUX2 = ("Comfy-Org/flux2-klein-4B", "split_files/vae/flux2-vae.safetensors", "vae")
+VAE_WAN21 = ("Comfy-Org/Wan_2.1_ComfyUI_repackaged", "split_files/vae/wan_2.1_vae.safetensors", "vae")
 BAJA_VRAM = ["--diffusion-fa", "--offload-to-cpu"]      # recomendados por sd.cpp para 4 GB
 AUDIOCPP = "audio-cpp/audio.cpp-gguf"                    # GGUF de audio.cpp (traen tokenizer/config adentro)
 
@@ -80,6 +81,14 @@ CATALOGO = {
                      VAE_FLUX2],
         "args": ["--cfg-scale", "1.0", "--steps", "8"] + BAJA_VRAM, "gb": 7.4, "vram_min": 4,
         "nota": "Su guía dice que corre en 4 GB. Fuerte en carteles y diseño con texto. 8 pasos.",
+    },
+    "krea2-turbo-q4": {
+        "tipo": "imagen", "nombre": "Krea 2 Turbo · Q4_K_M", "de": "Krea",
+        "archivos": [("realrebelai/KREA-2_GGUFs", "TURBO/Krea-2-Turbo-Q4_K_M.gguf", "diffusion"), QWEN3VL_4B_TE, VAE_WAN21],
+        "args": ["--steps", "8", "--cfg-scale", "1.0", "--sampling-method", "euler", "--scheduler", "discrete"] + BAJA_VRAM,
+        "gb": 10.0, "vram_min": 6,
+        "nota": "Conocido por su estética. 8 pasos sin CFG (plantilla oficial de sd.cpp). Comparte el codificador "
+                "Qwen3-VL-4B con FLUX.3 klein. Revisa su licencia antes de uso comercial.",
     },
     "sdxl-turbo": {
         "tipo": "imagen", "nombre": "SDXL Turbo (referencia clásica)", "de": "Stability AI",
@@ -140,6 +149,31 @@ CATALOGO = {
         "opciones": ["--language", "es", "--voice-id", "serena"], "gb": 2.8, "vram_min": 4,
         "nota": "El de más calidad de los tres; 10 idiomas y voces predefinidas. Apache 2.0.",
     },
+    "magpie-tts": {
+        "tipo": "texto-a-voz", "motor": "audiocpp", "familia": "magpie_tts", "nombre": "Magpie TTS Multilingual 357M · q8",
+        "de": "NVIDIA",
+        "archivos": [(AUDIOCPP, "MagpieTTS-Multilingual-357M-GGUF/magpie-tts-multilingual-357m-q8_0.gguf", "modelo")],
+        "opciones": ["--language", "es", "--voice-id", "Sofia"], "gb": 1.6, "vram_min": 2,
+        "nota": "Chico y multilingüe (13 idiomas), voces integradas.",
+    },
+    "libra-tts": {
+        "tipo": "texto-a-voz", "motor": "audiocpp", "familia": "libra_tts", "nombre": "Libra-TTS · q8",
+        "de": "Libra", "archivos": [(AUDIOCPP, "Libra-TTS-GGUF/libra-tts-q8_0.gguf", "modelo")],
+        "opciones": ["--language", "es", "--voice-id", "sofia"], "gb": 0.8, "vram_min": 2,
+        "nota": "16 idiomas, voces integradas y estilos de habla.",
+    },
+    "kitten-tts2": {
+        "tipo": "texto-a-voz", "motor": "audiocpp", "familia": "kitten_tts2", "nombre": "Kitten TTS 2 · q8",
+        "de": "KittenML", "archivos": [(AUDIOCPP, "KittenTTS2-GGUF/kitten-tts2-20261021-q8_0.gguf", "modelo")],
+        "opciones": ["--voice-id", "Luna"], "gb": 3.3, "vram_min": 4,
+        "nota": "Multilingüe nativo (16 idiomas, detecta el idioma del texto), voces integradas.",
+    },
+    "voxtral-tts": {
+        "tipo": "texto-a-voz", "motor": "audiocpp", "familia": "voxtral_tts", "nombre": "Voxtral 4B TTS · q8",
+        "de": "Mistral", "archivos": [(AUDIOCPP, "Voxtral-4B-TTS-2603-GGUF/voxtral-4b-tts-2603-q8_0.gguf", "modelo")],
+        "opciones": ["--voice-id", "es_female"], "gb": 4.7, "vram_min": 6,
+        "nota": "El TTS de Mistral: 9 idiomas con voces nativas (es_female / es_male). Revisa su licencia.",
+    },
     # ------------------------------ voz a texto alternativos (audio.cpp) ------------------------------
     "qwen3-asr-1.7b": {
         "tipo": "voz-a-texto", "motor": "audiocpp", "familia": "qwen3_asr", "nombre": "Qwen3-ASR 1.7B · q8",
@@ -149,6 +183,7 @@ CATALOGO = {
     "parakeet-tdt-0.6b-v3": {
         "tipo": "voz-a-texto", "motor": "audiocpp", "familia": "parakeet_tdt", "nombre": "Parakeet TDT 0.6B v3 · q8",
         "de": "NVIDIA", "archivos": [(AUDIOCPP, "Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf", "modelo")],
+        "sin_idioma": True,   # detecta el idioma solo: no acepta --language
         "gb": 0.9, "vram_min": 2, "nota": "Muy rápido; 25 idiomas europeos (incluye español). CC-BY-4.0.",
     },
     # ------------------------------ música (audio.cpp) ------------------------------
@@ -196,7 +231,8 @@ COLA_6GB = ["whisper-large-v3-turbo", "flux2-klein-4b-q8", "z-image-turbo-q4"]
 # Los que se agregaron en dic 2026 (para meterlos a una cola que ya existe: --nuevos VRAM_GB)
 NUEVOS = ["kokoro-82m", "supertonic-3", "qwen3-tts-1.7b", "parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b",
           "ernie-image-turbo-q4", "flux3-klein-q4", "qwen-image-2.1-turbo-q4", "stable-audio-3-sfx", "wan2.2-ti2v-5b-q4",
-          "stable-audio-3-small-music", "stable-audio-3-medium", "ace-step-1.5-turbo", "heartmula"]
+          "stable-audio-3-small-music", "stable-audio-3-medium", "ace-step-1.5-turbo", "heartmula",
+          "libra-tts", "magpie-tts", "kitten-tts2", "voxtral-tts", "krea2-turbo-q4"]
 
 
 def cola_inicial(vram_gb):
