@@ -618,7 +618,7 @@ def transcribir_audiocpp(cli, familia, modelo, wav, idioma, salida_txt):
     if os.path.exists(salida_txt):
         return open(salida_txt, errors="ignore").read().strip()
     err = (p.stderr or p.stdout).strip().splitlines()
-    return "" if p.returncode == 0 else f"[error] {(err or ['?'])[-1][:120]}"
+    return "" if p.returncode == 0 else f"[error] {(err or ['?'])[-1][:200]}"
 
 
 def correr_stt(mid, r):
@@ -661,6 +661,12 @@ def correr_stt(mid, r):
             seg = time.time() - t0
             with open(os.path.join(carpeta, f"{aid}.txt"), "w") as tf:
                 tf.write(f"REFERENCIA: {a['texto']}\nTRANSCRIPCIÓN: {hip}\n")
+            if hip.startswith("[error]"):          # el motor falló: no es un WER, es una falla
+                anotar(w, mid, "voz-a-texto", f"audio.cpp {r.get('familia', '')}", aid, 0.0, seg, vram.pico,
+                       f"no transcribió: {hip[8:][:150]}")
+                f.flush()
+                print(f"  {aid:12s} FALLÓ  {hip[:80]}")
+                continue
             e = wer(a["texto"], hip)
             rt = duracion_wav(wav) / seg if seg else 0
             motor_txt = f"audio.cpp {r['familia']}" if motor == "audiocpp" else f"whisper.cpp {HILOS} hilos"
