@@ -186,8 +186,13 @@ probar() {  # $1 = línea de la cola
   archivo="$(buscar_gguf "$busca")"
   if [ -z "$archivo" ]; then
     libre="$(df --output=avail -BG "$MODELS" | tail -1 | tr -dc '0-9')"
+    if [ "${libre:-0}" -lt "$MIN_LIBRE_GB" ] && [ "${AUTO_LIMPIAR:-0}" = 1 ]; then
+      log "poco disco (${libre}GB): limpiando modelos ya probados (limpiar.py, ${LIMPIAR_PCT:-35}%)"
+      python3 "$LAB/limpiar.py" --aplicar --solo llm >> "$LOG" 2>&1 || log "aviso: limpiar.py falló"
+      libre="$(df --output=avail -BG "$MODELS" | tail -1 | tr -dc '0-9')"
+    fi
     if [ "${libre:-0}" -lt "$MIN_LIBRE_GB" ]; then
-      log "SALTADO: solo quedan ${libre}GB libres (mínimo $MIN_LIBRE_GB)"; return 0
+      log "SALTADO: solo quedan ${libre}GB libres (mínimo $MIN_LIBRE_GB). Libera con: python3 ~/lab/limpiar.py"; return 0
     fi
     fase "descargando"; log "descargando..."
     if ! "$HF" download "$repo" --include "$busca" --local-dir "$MODELS" >>"$LOG" 2>&1; then
@@ -200,6 +205,8 @@ probar() {  # $1 = línea de la cola
   fi
   nombre="$(basename "$archivo")"
   ESTADO_MODELO="$nombre"
+  # de dónde salió (para que limpiar.py pueda borrarlo y "Repetir" lo vuelva a bajar igual)
+  [ "$repo" != local ] && printf '%s\t%s\t%s\n' "$nombre" "$repo" "${archivo#"$MODELS"/}" >> "$LAB/origen.tsv"
   tam_gb="$(stat -L -c %s "$archivo" | awk '{printf "%.2f", $1/1073741824}')"
   if awk "BEGIN{exit !($GPU_MAX_GB <= 0)}"; then modo="CPU"; ngl="-ngl 0"
   elif awk "BEGIN{exit !($tam_gb <= $GPU_MAX_GB)}"; then modo="GPU"; ngl="-ngl 99"

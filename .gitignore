@@ -23,3 +23,6 @@ gen_salidas/
 gen.log
 estado_gen.json
 .tarea_gen
+origen.tsv
+borrados.tsv
+conservar.txt

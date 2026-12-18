@@ -41,6 +41,9 @@ DEFECTOS = {
     "TIEMPO_MAX": "120m",
     "ESPERA_CARGA": "300",
     "AUTO_DESCUBRIR": "1",
+    "LIMPIAR_PCT": "35",                # limpiar.py: qué % del espacio de los modelos ya probados liberar
+    "LIMPIAR_UMBRAL": "90",             # debajo de este puntaje un modelo se considera "no candidato"
+    "AUTO_LIMPIAR": "0",                # 1 = si falta disco para descargar, limpiar.py corre solo antes de saltar
     "SERVICIO": "llama-server",         # unidad systemd del servicio de inferencia ("" = no hay)
     "SERVICIO_PARAR": "",               # comandos; vacíos = systemctl con SERVICIO
     "SERVICIO_INICIAR": "",
@@ -56,7 +59,8 @@ DEFECTOS = {
     "GEN_JUEZ_MODELO": "",              # modelo de visión que califica las imágenes (vacío = Qwen3.5-4B si está)
     "GEN_JUEZ_MMPROJ": "",
 }
-NUMERICOS = {"PORT", "CTX", "MIN_LIBRE_GB", "BORRAR_SI_MENOR", "ESPERA_CARGA", "AUTO_DESCUBRIR"}
+NUMERICOS = {"PORT", "CTX", "MIN_LIBRE_GB", "BORRAR_SI_MENOR", "ESPERA_CARGA", "AUTO_DESCUBRIR", "LIMPIAR_PCT",
+             "LIMPIAR_UMBRAL", "AUTO_LIMPIAR"}
 
 
 def sh(*cmd, timeout=10):

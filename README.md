@@ -32,6 +32,26 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
+## Liberar espacio (sin perder resultados)
+
+Botón **🧹 Liberar espacio** en el ranking (lab de texto) y en Resultados (generativos), o desde la terminal:
+
+```bash
+python3 ~/lab/limpiar.py              # solo muestra el plan, no borra nada
+python3 ~/lab/limpiar.py --aplicar    # lo hace (--solo llm|gen, --pct 40)
+```
+
+- Borra **archivos** de modelos ya probados; los resultados, el ranking y la galería se quedan.
+- Orden: no cargaron → menos de `LIMPIAR_UMBRAL` (90%) → **dominados** (otro de tamaño parecido saca igual o
+  más y es igual o más rápido). Los no candidatos se van todos; de los dominados, solo hasta llegar a
+  `LIMPIAR_PCT` (35%) del espacio de los probados. Los buenos nunca, salvo `--incluir-buenos`.
+- Nunca toca: el modelo del servicio, el juez de imágenes, el Whisper que califica la voz, lo que está en cola,
+  lo que no sabe de qué repo volver a bajar, ni lo que pongas en `~/lab/conservar.txt` (un nombre o patrón por línea).
+- En el ranking, lo borrado sale con **☁ borrado**: **↻ Repetir** lo vuelve a poner en la cola con su repo y ruta
+  exactos (de `borrados.tsv` / `origen.tsv`) y el lab lo descarga otra vez. En generativos igual: la receta del
+  catálogo lo vuelve a bajar.
+- `AUTO_LIMPIAR=1` en `equipo.conf`: si falta disco para descargar, el lab corre la limpieza solo antes de saltar.
+
 ## Generativos (imagen, video, voz, música y sonido)
 
 Pestaña **Generativos** del panel. Usa [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) para

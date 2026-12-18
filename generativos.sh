@@ -71,7 +71,12 @@ for id in "${PEND[@]}"; do
     destino="$GEN_MODELS/${repo//\//__}"
     [ -f "$destino/$archivo" ] && continue
     libre=$(( $(df --output=avail -k "$HOME" | tail -1) / 1048576 ))
-    if [ "$libre" -lt "$MIN_LIBRE_GB" ]; then log "SALTADO: solo quedan ${libre} GB libres"; ok=0; break; fi
+    if [ "$libre" -lt "$MIN_LIBRE_GB" ] && [ "${AUTO_LIMPIAR:-0}" = 1 ]; then
+      log "poco disco (${libre} GB): limpiando generativos ya probados (limpiar.py, ${LIMPIAR_PCT:-35}%)"
+      python3 "$LAB/limpiar.py" --aplicar --solo gen >> "$LOG" 2>&1 || log "aviso: limpiar.py falló"
+      libre=$(( $(df --output=avail -k "$HOME" | tail -1) / 1048576 ))
+    fi
+    if [ "$libre" -lt "$MIN_LIBRE_GB" ]; then log "SALTADO: solo quedan ${libre} GB libres (libera con: python3 ~/lab/limpiar.py)"; ok=0; break; fi
     log "bajando $repo / $archivo"
     mkdir -p "$destino"
     "$HF" download "$repo" --include "$archivo" --local-dir "$destino" >>"$LOG" 2>&1 \

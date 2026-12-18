@@ -46,6 +46,7 @@ import reporte    # noqa: E402
 import gen_modelos  # noqa: E402
 import gen_reporte  # noqa: E402
 import gen_pruebas  # noqa: E402
+import limpiar     # noqa: E402
 
 RE_REPO = re.compile(r"^(local|[\w.\-]+/[\w.\-]+)$")
 RE_ARCHIVO = re.compile(r"^[\w.\-/*]+$")
@@ -330,12 +331,40 @@ def repetir(d):
                   for it in items_cola())
     if not en_cola:
         loc = next((g for g in ggufs_locales() if g["nombre"] == modelo), None)
-        if not loc:
-            return 404, {"error": "el archivo ya no está en ~/models"}
+        if loc:
+            repo = limpiar.origenes().get(modelo) or "local"
+            linea = f"{repo} | {loc['rel']} |"
+        else:
+            # ya no está en disco (lo borró la limpieza o a mano): se vuelve a bajar del mismo repo y ruta
+            o = limpiar.origen_borrado(modelo) or ((limpiar.origenes().get(modelo), modelo)
+                                                   if limpiar.origenes().get(modelo) else None)
+            if not o:
+                return 404, {"error": "ya no está en disco y no sé de qué repo bajarlo (agrégalo a mano a la cola)"}
+            linea = f"{o[0]} | {o[1]} |"
         with open(COLA, "a") as f:
-            f.write(f"local | {loc['rel']} |\n")
-        quitar_de_hechos(lambda l: l == f"local|{loc['rel']}")
+            f.write(f"\n# repetir {time.strftime('%F %R')}\n{linea}\n")
+        clave = linea.rstrip(" |").replace(" | ", "|")
+        quitar_de_hechos(lambda l: l == clave)
+        return 200, {"ok": True, "desmarcados": n, "descarga": not loc}
     return 200, {"ok": True, "desmarcados": n}
+
+
+def limpiar_plan(q):
+    solo = (q.get("solo", [""])[0] or None)
+    if solo not in (None, "llm", "gen"):
+        return 400, {"error": "solo=llm o gen"}
+    pct = q.get("pct", [""])[0] or None
+    return 200, limpiar.publico(limpiar.plan(solo, pct, dict(CFG)))
+
+
+def limpiar_aplicar(d):
+    solo = d.get("solo")
+    if solo not in ("llm", "gen"):
+        return 400, {"error": "solo=llm o gen"}
+    if activo("lab-modelos" if solo == "llm" else "lab-generativos"):
+        return 409, {"error": "el lab está corriendo: espera a que termine o detenlo"}
+    p, b = limpiar.aplicar(solo, d.get("pct"), dict(CFG))
+    return 200, {"ok": True, "liberado_gb": p[solo]["liberar_gb"], "borrados": b.get(solo, [])}
 
 
 def borrar_modelo(d):
@@ -414,6 +443,12 @@ def juez_gen():
     return "Qwen3.5-4B Q4_K_M (visión)" if modelo and mm else None
 
 
+def gen_en_disco():
+    gm = CFG.get("GEN_MODELS") or os.path.expanduser("~/models-gen")
+    return {i: all(os.path.exists(os.path.join(gm, r.replace("/", "__"), a)) for r, a, _ in c["archivos"])
+            for i, c in gen_modelos.CATALOGO.items()}
+
+
 def gen_estado():
     try:
         e = json.loads(leer(ESTADO_GEN, "{}") or "{}")
@@ -435,7 +470,7 @@ def gen_estado():
     return {
         "estado": e, "cola": cola, "hechos": sorted(hechos),
         "catalogo": [dict(v, id=k, archivos=None) for k, v in cat.items()],
-        "resultados": gen_reporte.datos(), "herramientas": herr, "juez": juez_gen(), "res": CFG.get("GEN_RES"),
+        "resultados": gen_reporte.datos(), "en_disco": gen_en_disco(), "herramientas": herr, "juez": juez_gen(), "res": CFG.get("GEN_RES"),
         "prompts": {k: v["prompt"] for k, v in gen_pruebas.TODOS_PROMPTS.items()}, "audios": textos,
         "sfx": gen_pruebas.SFX_PROMPTS,
         "musica": {k: {"texto": v["texto"], "letra": v.get("letra", "")} for k, v in gen_pruebas.MUSICA.items()},
@@ -550,6 +585,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.enviar(*ficha_api(q))
             if u.path == "/api/respuesta":
                 return self.enviar(*respuesta(q))
+            if u.path == "/api/limpiar":
+                return self.enviar(*limpiar_plan(q))
             if u.path == "/api/candidatos":
                 return self.enviar(200, {"candidatos": descubrir.lista_candidatos(maximo=12)})
             if u.path == "/api/verificar":
@@ -565,7 +602,8 @@ class Handler(BaseHTTPRequestHandler):
         acciones = {"/api/fichas": actualizar_fichas, "/api/cola/agregar": agregar, "/api/cola/quitar": quitar, "/api/repetir": repetir,
                     "/api/borrar": borrar_modelo, "/api/correr": correr, "/api/detener": detener,
                     "/api/gen/cola/agregar": gen_agregar, "/api/gen/cola/quitar": gen_quitar,
-                    "/api/gen/repetir": gen_repetir, "/api/gen/correr": gen_correr, "/api/gen/detener": gen_detener}
+                    "/api/gen/repetir": gen_repetir, "/api/gen/correr": gen_correr, "/api/gen/detener": gen_detener,
+                    "/api/limpiar": limpiar_aplicar}
         fn = acciones.get(urllib.parse.urlparse(self.path).path)
         if not fn:
             return self.enviar(404, {"error": "no existe"})
@@ -640,7 +678,8 @@ audio{height:32px;width:220px}
   <option value="agente">Agente</option><option value="codigo">Código</option><option value="razonamiento">Razonamiento</option><option value="traduccion">Traducción</option>
   <option value="vision">Visión</option></select></label><span class="sp"></span>
   <span class="mut sm">Clic en el nombre = ficha del modelo (para qué lo hicieron y de dónde viene)</span>
-  <button onclick="accion('/api/fichas');toast('Actualizando fichas desde Hugging Face…',3000)">↻ Actualizar fichas</button></div>
+  <button onclick="accion('/api/fichas');toast('Actualizando fichas desde Hugging Face…',3000)">↻ Actualizar fichas</button>
+  <button onclick="verLimpieza('llm')" title="Borra los archivos de los peores modelos ya probados (los resultados se quedan)">🧹 Liberar espacio</button></div>
   <div class="tw" id="ranking" style="margin-top:10px"></div></section>
  <section class="card"><h2>Cola (pendientes)</h2><div id="cola" class="list"></div>
   <h2 style="margin-top:14px">Agregar modelo</h2>
@@ -665,7 +704,9 @@ audio{height:32px;width:220px}
   <h2 style="margin-top:14px">Agregar del catálogo</h2>
   <div class="row"><select id="gSel" style="flex:1" onchange="genNota()"></select><button class="p" onclick="genAgregar()">Agregar</button></div>
   <div id="gNota" class="sm mut" style="margin-top:6px"></div></section>
- <section class="card wide"><h2>Resultados</h2><div class="tw" id="gRes"></div></section>
+ <section class="card wide"><div class="row"><h2 style="margin:0">Resultados</h2><span class="sp"></span>
+  <button onclick="verLimpieza('gen')" title="Borra los archivos de los peores modelos ya probados (los resultados se quedan)">🧹 Liberar espacio</button></div>
+  <div class="tw" id="gRes" style="margin-top:10px"></div></section>
  <section class="card wide"><div class="row"><h2 style="margin:0">Galería</h2><span class="mut sm">Misma semilla y resolución en todos: la diferencia es el modelo. Clic en una imagen para ver qué dijo el juez.</span></div><div id="gGal" style="margin-top:10px"></div></section>
  <section class="card wide"><h2>Voz y sonido</h2><div id="gVoz"></div></section>
  <section class="card wide"><h2>Log</h2><pre id="gLog"></pre></section>
@@ -761,18 +802,19 @@ function pintarRanking(){
  const R=[...(d.ranking||[])].sort((a,b)=>val(b)-val(a)||(+b.tg128||0)-(+a.tg128||0));
  $("ranking").innerHTML=R.length?`<table><tr><th>#</th><th>Modelo</th><th>General</th>${S.map(s=>`<th title="${esc(SD[s])}" class="${ORDEN===s?"sel":""}">${SC[s]}</th>`).join("")}<th>Gen t/s</th><th>Prompt t/s</th><th>GB</th><th>Modo</th><th>VRAM</th><th>RAM MiB</th><th>Tiempo</th><th></th></tr>`+
   R.map((m,i)=>{const nm=m.modelo.replace(".gguf","");const serv=m.modelo===d.servicio.modelo;
+   const disco=(d.locales||[]).some(g=>g.nombre===m.modelo);
    const cel=S.map(s=>{const v=(m.suites||{})[s];if(v===undefined)return `<td class="c mut" title="No le tocó esta suite">·</td>`;
     const star=(m.especialidad||[]).includes(s);
     const sv=(m.suite_vel||{})[s]||{};
     return `<td class="c ${star?"esp":""}" title="${star?"Su especialidad según la ficha. ":""}${sv.seg?Math.round(sv.seg)+" s · "+(sv.tps??"?")+" t/s. ":""}Clic para ver las pruebas" onclick="verSuite('${esc(m.modelo)}','${s}')"><span class="${colorP(v)}">${star?"★":""}${Math.round(v)}%</span></td>`}).join("");
    const tp=((m.ficha||{}).tipos||[]).map(t=>`<span class="tag t-${esc(t.replace(/ /g,""))}${(m.no_evaluado||[]).includes(t)?" ne":""}" ${(m.no_evaluado||[]).includes(t)?'title="No evaluado: estas pruebas no miden esto"':""}>${esc(t)}</span>`).join(" ");
-   return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}
+   return `<tr><td>${i+1}</td><td><a href="#" onclick="verFicha('${esc(m.modelo)}');return false">${esc(nm)}</a> ${serv?'<span class="tag">servicio</span>':""}${disco?"":' <span class="tag" title="El archivo ya no está en disco; Repetir lo vuelve a descargar">☁ borrado</span>'}
     <div style="margin-top:2px">${tp}${m.ficha&&m.ficha.deriva_de?` <span class="mut sm">← ${esc(m.ficha.deriva_de)}</span>`:""}</div></td>
     <td class="n"><b class="${m.fallo_carga?"bad":colorP(m.prom)}">${m.fallo_carga?"no cargó":m.prom.toFixed(0)+"%"}</b></td>${cel}
     <td class="n">${esc(m.tg128)}</td><td class="n">${esc(m.pp512)}</td><td class="n">${esc(m.tamano_gb)}</td><td class="sm">${esc(m.config||m.modo_hw)}</td>
     <td class="n">${esc(m.vram_mib)}</td><td class="n">${esc(m.ram_mib)}</td><td class="n">${m.seg?Math.round(m.seg)+"s":"-"}</td>
-    <td><button onclick="repetir('${esc(m.modelo)}')" title="Volver a probar">↻</button>
-    ${serv?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
+    <td><button onclick="repetir('${esc(m.modelo)}',${disco})" title="${disco?"Volver a probar":"Volver a descargar y probar"}">↻</button>
+    ${serv||!disco?"":`<button class="d" onclick="borrar('${esc(m.modelo)}')" title="Borrar el archivo .gguf">🗑</button>`}</td></tr>`}).join("")+`</table>
    <div class="mut sm" style="margin-top:6px">General = promedio de las suites que hizo. ★ = lo que su ficha dice que es su especialidad. Tipos tachados = no evaluado (no se puede medir aquí, no cuenta en contra). Clic en un % para ver cada prueba y la respuesta.</div>`
   :`<span class="mut">Todavía no hay resultados.</span>`;
 }
@@ -788,7 +830,18 @@ function verSuite(m,s){const r=(ULT.ranking||[]).find(x=>x.modelo===m);if(!r)ret
  $("modal").style.display="flex"}
 async function accion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,5000)}}
 async function quitar(it){if(!confirm("¿Quitar "+it.archivo+" de la cola?"))return;try{await api("/api/cola/quitar",it);toast("Quitado");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
-async function repetir(m){if(!confirm("¿Volver a probar "+m+" en la próxima corrida?"))return;try{await api("/api/repetir",{modelo:m});toast("Agregado a la cola");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
+async function repetir(m,disco=true){if(!confirm(disco?"¿Volver a probar "+m+" en la próxima corrida?":"El archivo de "+m+" ya no está en disco. ¿Volver a descargarlo y probarlo en la próxima corrida?"))return;try{const j=await api("/api/repetir",{modelo:m});toast(j.descarga?"A la cola: se vuelve a descargar":"Agregado a la cola");refrescar()}catch(e){toast("Error: "+e.message,6000)}}
+async function verLimpieza(solo){$("mTit").textContent="Liberar espacio · "+(solo==="llm"?"lab de texto":"generativos");$("mTxt").textContent="calculando…";$("modal").style.display="flex";
+ try{const p=await api("/api/limpiar?solo="+solo),s=p[solo];
+  const fila=(x,b)=>`<tr><td>${b?"🗑":"🔒"}</td><td>${esc(x.titulo||x.nombre)}</td><td class="n">${x.gb!=null?x.gb.toFixed(2)+" GB":""}</td><td class="sm mut">${esc(x.motivo)}</td></tr>`;
+  $("mTxt").innerHTML=`<div>Modelos ya probados en disco: <b>${s.total_gb} GB</b>. Objetivo: liberar el ${p.pct}% = ${s.objetivo_gb} GB. Con este plan se liberan <b class="ok">${s.liberar_gb} GB</b>.</div>
+   <div class="mut sm" style="margin:6px 0">Se borran primero los que no cargaron, luego los de menos de 90%, luego los "dominados" (otro saca igual o más y es igual o más rápido). Los resultados se quedan y ↻ Repetir los vuelve a descargar.</div>
+   ${s.aviso?`<div class="warn sm" style="margin-bottom:6px">⚠ ${esc(s.aviso)}</div>`:""}
+   <table>${s.borrar.map(x=>fila(x,1)).join("")}${s.protegidos.map(x=>fila(x,0)).join("")}</table>
+   ${s.borrar.length?`<div class="row" style="margin-top:10px"><button class="d" onclick="aplicarLimpieza('${solo}')">🧹 Borrar estos ${s.borrar.length} (${s.liberar_gb} GB)</button></div>`:'<div class="mut" style="margin-top:8px">Nada que borrar.</div>'}`}
+ catch(e){$("mTxt").textContent=e.message}}
+async function aplicarLimpieza(solo){if(!confirm("¿Borrar esos archivos? Los resultados se quedan."))return;
+ try{const j=await api("/api/limpiar",{solo});toast("Liberados "+j.liberado_gb+" GB ("+j.borrados.length+" modelos)",5000);$("modal").style.display="none";refrescar();if(solo==="gen")refrescarGen()}catch(e){toast("Error: "+e.message,6000)}}
 async function borrar(m){if(!confirm("¿Borrar el archivo "+m+" del disco? Sus resultados se quedan."))return;try{const j=await api("/api/borrar",{modelo:m});toast("Borrado, liberados "+j.liberado_gb+" GB");refrescar()}catch(e){toast("Error: "+e.message,5000)}}
 async function agregar(repo,arch,extra){repo=repo||$("fRepo").value.trim();arch=arch||$("fArch").value.trim();extra=extra??$("fExtra").value.trim();
  if(!repo||!arch){toast("Falta repo o archivo");return}try{await api("/api/cola/agregar",{repo,archivo:arch,extra});toast("Agregado: "+arch);$("verif").innerHTML="";refrescar()}catch(e){toast("Error: "+e.message,5000)}}
@@ -860,7 +913,7 @@ async function refrescarGen(){
    <td class="n"><b class="${m.puntaje==null?"mut":colorP(m.puntaje)}">${m.puntaje==null?(ESCUCHAR(m.tipo)?"🎧":"—"):Math.round(m.puntaje)+"%"}</b>${m.pendientes&&!ESCUCHAR(m.tipo)?` <span class="mut sm">(${m.pendientes} sin juez)</span>`:""}</td>
    <td class="n">${velGen(m)}</td>
    <td class="n">${m.vram_max!=null?m.vram_max+" MiB":"NA"}</td><td class="sm">${esc(m.config)}</td>
-   <td><button onclick="genRepetir('${esc(m.id)}')" title="Volver a probar">↻</button></td></tr>`).join("")+`</table>
+   <td><button onclick="genRepetir('${esc(m.id)}',${(d.en_disco||{})[m.id]!==false})" title="${(d.en_disco||{})[m.id]===false?"Volver a descargar y probar":"Volver a probar"}">↻</button>${(d.en_disco||{})[m.id]===false?' <span class="tag" title="Sus archivos ya no están en disco; Repetir los vuelve a descargar">☁</span>':""}</td></tr>`).join("")+`</table>
    <div class="mut sm" style="margin-top:6px">Imagen y video: el juez de visión revisa si tiene lo que pidió el prompt (sin ver el prompt); al video además se le exige que se mueva. Voz a texto: 100% menos el porcentaje de palabras equivocadas. Texto a voz: Whisper escucha la voz generada y se cuenta cuántas palabras entendió. Música: cuánto de la letra entiende Whisper; los instrumentales y los efectos se escuchan. El tiempo incluye cargar el modelo.</div>`
   :'<span class="mut">Todavía no hay resultados.</span>';
  const I=R.filter(m=>m.tipo==="imagen"),P=d.prompts||{};
@@ -897,7 +950,7 @@ function genNota(){const c=(GEN&&GEN.catalogo||[]).find(x=>x.id===$("gSel").valu
 async function genAccion(url,conf){if(conf&&!confirm(conf))return;try{await api(url,{});toast("Listo");setTimeout(refrescarGen,800);setTimeout(refrescar,800)}catch(e){toast("Error: "+e.message,6000)}}
 async function genAgregar(){const id=$("gSel").value;if(!id)return;try{await api("/api/gen/cola/agregar",{id});refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
 async function genQuitar(id){try{await api("/api/gen/cola/quitar",{id});refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
-async function genRepetir(id){if(!confirm("¿Volver a probar este modelo en la próxima corrida?"))return;try{await api("/api/gen/repetir",{id});toast("En cola");refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
+async function genRepetir(id,disco=true){if(!confirm(disco?"¿Volver a probar este modelo en la próxima corrida?":"Sus archivos ya no están en disco. ¿Volver a descargarlo y probarlo en la próxima corrida?"))return;try{await api("/api/gen/repetir",{id});toast("En cola");refrescarGen()}catch(e){toast("Error: "+e.message,5000)}}
 function verImg(id,k){const m=GEN.resultados.find(x=>x.id===id),x=m.pruebas[k];$("mTit").textContent=m.nombre+" · "+k+" · "+(x.p==null?"pendiente":Math.round(x.p*100)+"%");
  const src=m.tipo==="video"?m.id+"/"+k+".gif":x.archivo;
  $("mTxt").innerHTML=(x.archivo?`<img src="/api/gen/archivo?ruta=${encodeURIComponent(src)}&v=${encodeURIComponent(m.fecha)}" style="max-width:100%;max-height:60vh;display:block;margin:auto;border-radius:6px">`:"")+
