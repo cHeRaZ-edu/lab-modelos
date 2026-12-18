@@ -26,3 +26,6 @@ estado_gen.json
 origen.tsv
 borrados.tsv
 conservar.txt
+.ultimo_ciclo
+.ultimo_tipo
+ciclo.log

@@ -43,7 +43,10 @@ DEFECTOS = {
     "AUTO_DESCUBRIR": "1",
     "LIMPIAR_PCT": "35",                # limpiar.py: qué % del espacio de los modelos ya probados liberar
     "LIMPIAR_UMBRAL": "90",             # debajo de este puntaje un modelo se considera "no candidato"
-    "AUTO_LIMPIAR": "0",                # 1 = si falta disco para descargar, limpiar.py corre solo antes de saltar
+    "AUTO_LIMPIAR": "0",
+    "CICLO_HORAS": "3",                 # lab-ciclo: cada cuántas horas da una vuelta (texto + generativos)
+    "CICLO_HORARIO": "",                # p. ej. "22-8" = solo de 10 pm a 8 am; vacío = a cualquier hora
+    "CICLO_GPU_OCUPADA": "25",          # % de uso de GPU arriba del cual se salta la vuelta (la estás usando)                # 1 = si falta disco para descargar, limpiar.py corre solo antes de saltar
     "SERVICIO": "llama-server",         # unidad systemd del servicio de inferencia ("" = no hay)
     "SERVICIO_PARAR": "",               # comandos; vacíos = systemctl con SERVICIO
     "SERVICIO_INICIAR": "",
@@ -60,7 +63,7 @@ DEFECTOS = {
     "GEN_JUEZ_MMPROJ": "",
 }
 NUMERICOS = {"PORT", "CTX", "MIN_LIBRE_GB", "BORRAR_SI_MENOR", "ESPERA_CARGA", "AUTO_DESCUBRIR", "LIMPIAR_PCT",
-             "LIMPIAR_UMBRAL", "AUTO_LIMPIAR"}
+             "LIMPIAR_UMBRAL", "AUTO_LIMPIAR", "CICLO_HORAS", "CICLO_GPU_OCUPADA"}
 
 
 def sh(*cmd, timeout=10):

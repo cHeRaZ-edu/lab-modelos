@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instala el laboratorio: sudoers limitado, timer nocturno y el panel web (puerto 8090).
+# Instala el laboratorio: sudoers limitado, vuelta automática cada CICLO_HORAS (lab-ciclo.timer) y el panel (8090).
 # Uso:  sudo ~/lab/instalar.sh
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Córrelo con sudo: sudo $0"; exit 1; }
@@ -10,7 +10,7 @@ SC=/usr/bin/systemctl
 eval "$(sudo -u "$U" -H env LAB="$H/lab" python3 "$H/lab/equipo.py" --env)"
 
 # 1. El usuario puede controlar SOLO estos servicios sin contraseña (lo usan lab.sh y el panel)
-REGLA="$SC start --no-block lab-modelos, $SC stop lab-modelos, $SC start --no-block lab-generativos, $SC stop lab-generativos"
+REGLA="$SC start --no-block lab-modelos, $SC start lab-modelos, $SC stop lab-modelos, $SC start --no-block lab-generativos, $SC start lab-generativos, $SC stop lab-generativos"
 [ -n "$SERVICIO" ] && REGLA="$SC start $SERVICIO, $SC stop $SERVICIO, $SC restart $SERVICIO, $REGLA"
 cat > /etc/sudoers.d/llama-server <<EOF
 $U ALL=(root) NOPASSWD: $REGLA
@@ -66,6 +66,33 @@ RandomizedDelaySec=5m
 WantedBy=timers.target
 EOF
 
+# 2b. Vuelta automática: el timer despierta cada hora y ciclo.sh decide si ya toca (CICLO_HORAS, CICLO_HORARIO,
+#     GPU libre). Sustituye al timer de las 02:40.
+cat > /etc/systemd/system/lab-ciclo.service <<EOF
+[Unit]
+Description=Vuelta automática del laboratorio (texto + generativos)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$U
+WorkingDirectory=$H/lab
+ExecStart=$H/lab/ciclo.sh
+TimeoutStartSec=infinity
+EOF
+
+cat > /etc/systemd/system/lab-ciclo.timer <<EOF
+[Unit]
+Description=Revisa cada hora si toca una vuelta del laboratorio
+
+[Timer]
+OnCalendar=*-*-* *:40:00
+RandomizedDelaySec=2m
+
+[Install]
+WantedBy=timers.target
+EOF
+
 # 3. Panel web
 cat > /etc/systemd/system/lab-panel.service <<EOF
 [Unit]
@@ -86,7 +113,8 @@ EOF
 [ -f "$H/lab/cola.txt" ] || sudo -u "$U" cp "$H/lab/cola.ejemplo.txt" "$H/lab/cola.txt"
 chmod +x "$H/lab/"*.sh "$H/lab/"*.py
 systemctl daemon-reload
-systemctl enable --now lab-modelos.timer
+systemctl disable --now lab-modelos.timer 2>/dev/null || true
+systemctl enable --now lab-ciclo.timer
 systemctl enable lab-panel
 systemctl restart lab-panel
 if command -v ufw >/dev/null && grep -q "Status: active" <<< "$(ufw status)"; then
@@ -99,5 +127,5 @@ sudo -u "$U" -H env LAB="$H/lab" python3 "$H/lab/equipo.py"
 echo
 echo "Listo."
 echo "  Panel:            http://$IP:8090   (estado: $(systemctl is-active lab-panel))"
-echo "  Próxima corrida:  $(systemctl show lab-modelos.timer -p NextElapseUSecRealtime --value)"
+echo "  Vuelta automática: cada ${CICLO_HORAS:-3} h${CICLO_HORARIO:+ dentro de $CICLO_HORARIO h}, si la GPU está libre (log: ~/lab/ciclo.log)"
 echo "  Correr ya:        desde el panel, botón 'Correr ahora'"

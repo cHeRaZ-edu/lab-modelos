@@ -257,11 +257,25 @@ def estado():
     e["gen_corriendo"] = activo("lab-generativos")
     e["tarea"] = leer(TAREA).strip() if corriendo else ""
     prox = sh("systemctl", "show", "lab-modelos.timer", "-p", "NextElapseUSecRealtime", "--value")[1]
+    ciclo = None
+    if activo("lab-ciclo.timer"):
+        horas = float(CFG.get("CICLO_HORAS") or 3)
+        try:
+            ultimo = int(leer(os.path.join(LAB, ".ultimo_ciclo")).strip() or 0)
+        except ValueError:
+            ultimo = 0
+        toca = max(time.time(), ultimo + horas * 3600 - 600)          # el timer revisa a los :40 de cada hora
+        t = time.localtime(toca)
+        siguiente = time.mktime(t[:4] + (40, 0) + t[6:]) + (3600 if t.tm_min >= 40 else 0)
+        ult_tipo = leer(os.path.join(LAB, ".ultimo_tipo")).strip() or "gen"
+        ciclo = {"horas": horas, "horario": CFG.get("CICLO_HORARIO") or "", "ultimo": ultimo,
+                 "siguiente": "generativos" if ult_tipo == "texto" else "chat",
+                 "proxima": time.strftime("%a %d %H:%M", time.localtime(siguiente))}
     du = shutil.disk_usage(MODELS if os.path.isdir(MODELS) else os.path.expanduser("~"))
     return {
         "ahora": int(time.time()),
         "lab": e,
-        "timer": {"activo": activo("lab-modelos.timer"), "proxima": prox},
+        "timer": {"activo": activo("lab-modelos.timer"), "proxima": prox, "ciclo": ciclo},
         "servicio": {"activo": servicio_activo(), "modelo": modelo_servicio(), "nombre": CFG["SERVICIO"] or "externo"},
         "equipo": info_equipo(),
         "cpu_temp": equipo.temp_cpu(),
@@ -751,7 +765,7 @@ async function refrescar(){
  }else{
   h+=`<div class="big">${d.pendientes.length?d.pendientes.length+" pendiente(s) en cola":"Nada pendiente"}</div>
    <div class="kv" style="margin-top:8px"><span class="mut">Probados</span><span>${d.hechos}</span>
-   <span class="mut">Próxima corrida</span><span>${d.timer.activo?esc(d.timer.proxima||"?"):"timer desactivado"}</span></div>
+   <span class="mut">Próxima corrida</span><span>${d.timer.ciclo?`${esc(d.timer.ciclo.proxima)} · <b>${esc(d.timer.ciclo.siguiente)}</b> <span class="mut sm">· vuelta cada ${d.timer.ciclo.horas} h${d.timer.ciclo.horario?" ("+esc(d.timer.ciclo.horario)+" h)":""}, alterna chat y generativos, si la GPU está libre</span>`:d.timer.activo?esc(d.timer.proxima||"?"):"timer desactivado"}</span></div>
    <div class="row" style="margin-top:12px"><button class="p" onclick="accion('/api/correr')">▶ Correr ahora</button></div>`;
  }
  $("ahora").innerHTML=h;

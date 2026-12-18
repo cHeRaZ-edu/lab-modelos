@@ -32,6 +32,18 @@ medir (audio, medicina, embeddings) queda como **no evaluado**, no cuenta en con
 
 Correr suites a mano: `SUITES=codigo,vision URL=http://127.0.0.1:8080/v1/chat/completions python3 pruebas.py`
 
+## Vuelta automática (cada 2–3 horas, alternando chat y generativos)
+
+`lab-ciclo.timer` despierta cada hora y `ciclo.sh` decide si ya toca:
+
+- Cada `CICLO_HORAS` horas (en `equipo.conf`; default 3). Una vuelta es de **chat** (lab de texto; con
+  `AUTO_DESCUBRIR=1` busca modelos nuevos) y la siguiente de **generativos** (lo que falte del catálogo y las
+  pruebas nuevas). Si al que le toca no tiene nada, la vuelta se usa para el otro.
+- Se salta la vuelta si la GPU está en uso (más de `CICLO_GPU_OCUPADA`%, default 25: estás jugando o chateando)
+  y reintenta a la hora siguiente. `CICLO_HORARIO="22-8"` la limita a ese horario.
+- El panel muestra cuándo es la próxima y de qué tipo. Log: `~/lab/ciclo.log`.
+- Una vuelta ya: `~/lab/ciclo.sh --ya` (o `--ya texto` / `--ya gen`). Apagar: `sudo systemctl disable --now lab-ciclo.timer`.
+
 ## Liberar espacio (sin perder resultados)
 
 Botón **🧹 Liberar espacio** en el ranking (lab de texto) y en Resultados (generativos), o desde la terminal:
