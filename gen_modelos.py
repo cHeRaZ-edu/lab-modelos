@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Catálogo de modelos GENERATIVOS (imagen, video y voz) que sabe probar el lab.
+"""Catálogo de modelos GENERATIVOS (imagen, video, voz y música) que sabe probar el lab.
 
 Cada receta dice qué archivos bajar de Hugging Face, con qué rol, y con qué parámetros se corre.
 Los archivos se confirmaron contra los repos (dic 2026); ninguno pide aceptar licencia.
@@ -11,6 +11,7 @@ Uso (lo llama generativos.sh):
   python3 gen_modelos.py --json             -> el catálogo completo
 """
 import json
+import os
 import sys
 
 # Codificadores de texto según la guía de cada modelo en stable-diffusion.cpp (docs/models/*.md):
@@ -150,6 +151,35 @@ CATALOGO = {
         "de": "NVIDIA", "archivos": [(AUDIOCPP, "Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf", "modelo")],
         "gb": 0.9, "vram_min": 2, "nota": "Muy rápido; 25 idiomas europeos (incluye español). CC-BY-4.0.",
     },
+    # ------------------------------ música (audio.cpp) ------------------------------
+    "ace-step-1.5-turbo": {
+        "tipo": "musica", "motor": "audiocpp", "familia": "ace_step", "nombre": "ACE-Step 1.5 Turbo · q8",
+        "de": "ACE Studio / StepFun",
+        "archivos": [(AUDIOCPP, "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf", "modelo")],
+        "pruebas": ["cancion_es", "chiptune", "ambiente"], "gb": 6.2, "vram_min": 6,
+        "nota": "Canciones con letra en más de 50 idiomas (español incluido) e instrumentales. Pesa 6.2 GB: "
+                "en 6 GB de VRAM es experimento (corre con mem_saver).",
+    },
+    "heartmula": {
+        "tipo": "musica", "motor": "audiocpp", "familia": "heartmula", "nombre": "HeartMuLa · q8",
+        "de": "HeartMuLa", "archivos": [(AUDIOCPP, "HeartMuLa-GGUF/heartmula-q8_0.gguf", "modelo")],
+        "pruebas": ["cancion_es"], "gb": 7.7, "vram_min": 6,
+        "nota": "Canciones completas desde letra + etiquetas de estilo, multilingüe. Pesa 7.7 GB: experimento, puede no caber en 6 GB.",
+    },
+    "stable-audio-3-small-music": {
+        "tipo": "musica", "motor": "audiocpp", "familia": "stable_audio", "nombre": "Stable Audio 3 Small Music · q8",
+        "de": "Stability AI",
+        "archivos": [(AUDIOCPP, "Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf", "modelo")],
+        "pruebas": ["chiptune", "ambiente"], "gb": 1.7, "vram_min": 3,
+        "nota": "Música instrumental desde texto (prompts en inglés). Licencia Stability Community.",
+    },
+    "stable-audio-3-medium": {
+        "tipo": "musica", "motor": "audiocpp", "familia": "stable_audio", "nombre": "Stable Audio 3 Medium · q8",
+        "de": "Stability AI",
+        "archivos": [(AUDIOCPP, "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf", "modelo")],
+        "pruebas": ["chiptune", "ambiente"], "gb": 3.6, "vram_min": 4,
+        "nota": "Hermano mayor del Small: música y efectos con más calidad. Licencia Stability Community.",
+    },
     # ------------------------------ efectos de sonido (audio.cpp) ------------------------------
     "stable-audio-3-sfx": {
         "tipo": "efectos", "motor": "audiocpp", "familia": "stable_audio", "nombre": "Stable Audio 3 Small SFX · q8",
@@ -165,7 +195,8 @@ COLA_BASE = ["whisper-small", "whisper-large-v3-turbo-q5", "flux2-klein-4b-q4", 
 COLA_6GB = ["whisper-large-v3-turbo", "flux2-klein-4b-q8", "z-image-turbo-q4"]
 # Los que se agregaron en dic 2026 (para meterlos a una cola que ya existe: --nuevos VRAM_GB)
 NUEVOS = ["kokoro-82m", "supertonic-3", "qwen3-tts-1.7b", "parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b",
-          "ernie-image-turbo-q4", "flux3-klein-q4", "qwen-image-2.1-turbo-q4", "stable-audio-3-sfx", "wan2.2-ti2v-5b-q4"]
+          "ernie-image-turbo-q4", "flux3-klein-q4", "qwen-image-2.1-turbo-q4", "stable-audio-3-sfx", "wan2.2-ti2v-5b-q4",
+          "stable-audio-3-small-music", "stable-audio-3-medium", "ace-step-1.5-turbo", "heartmula"]
 
 
 def cola_inicial(vram_gb):
@@ -186,7 +217,13 @@ def main():
     elif a[:1] == ["--cola-inicial"] and len(a) > 1:
         print("\n".join(cola_inicial(float(a[1]))))
     elif a[:1] == ["--nuevos"] and len(a) > 1:
-        print("\n".join(i for i in NUEVOS if CATALOGO[i]["vram_min"] <= float(a[1]) + 0.5))
+        # solo los que todavía no están en la cola ni probados, para poder correrlo las veces que sea
+        lab = os.path.dirname(os.path.abspath(__file__))
+        ya = set()
+        for n in ("cola_gen.txt", "hechos_gen.txt"):
+            if os.path.exists(os.path.join(lab, n)):
+                ya |= {l.split()[0] for l in open(os.path.join(lab, n)) if l.strip() and not l.startswith("#")}
+        print("\n".join(i for i in NUEVOS if CATALOGO[i]["vram_min"] <= float(a[1]) + 0.5 and i not in ya))
     elif a[:1] == ["--json"]:
         print(json.dumps(CATALOGO, ensure_ascii=False))
     else:

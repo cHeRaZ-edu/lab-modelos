@@ -438,6 +438,7 @@ def gen_estado():
         "resultados": gen_reporte.datos(), "herramientas": herr, "juez": juez_gen(), "res": CFG.get("GEN_RES"),
         "prompts": {k: v["prompt"] for k, v in gen_pruebas.TODOS_PROMPTS.items()}, "audios": textos,
         "sfx": gen_pruebas.SFX_PROMPTS,
+        "musica": {k: {"texto": v["texto"], "letra": v.get("letra", "")} for k, v in gen_pruebas.MUSICA.items()},
         "log": "\n".join(leer(os.path.join(LAB, "gen.log")).splitlines()[-40:]),
     }
 
@@ -827,7 +828,8 @@ async function verResp(m,modo,t){$("mTit").textContent=m.replace(".gguf","")+" �
 let GEN=null,TAB="texto";
 function tab(t){TAB=t;$("mTexto").style.display=t==="texto"?"":"none";$("mGen").style.display=t==="gen"?"":"none";
  $("tabTexto").classList.toggle("sel",t==="texto");$("tabGen").classList.toggle("sel",t==="gen");history.replaceState(null,"","#"+t);if(t==="gen")refrescarGen()}
-const TIPO={"imagen":"imagen","video":"video","voz-a-texto":"voz a texto","texto-a-voz":"texto a voz","efectos":"efectos"};
+const TIPO={"imagen":"imagen","video":"video","voz-a-texto":"voz a texto","texto-a-voz":"texto a voz","efectos":"efectos","musica":"música"};
+const ESCUCHAR=t=>t==="efectos"||t==="musica";
 const TAGC=t=>t==="imagen"||t==="video"?"imagen":"audio";
 function velGen(m){return m.tipo==="imagen"||m.tipo==="video"?(m.seg_prom!=null?m.seg_prom+" s/"+m.tipo:"?"):(m.rt_prom?m.rt_prom+"x tiempo real":"?")}
 function pctTxt(p){return p==null?"<span class='mut'>pendiente</span>":p>=.995?"✅":p<=.005?"❌":Math.round(p*100)+"%"}
@@ -855,11 +857,11 @@ async function refrescarGen(){
  const R=d.resultados||[];
  $("gRes").innerHTML=R.length?`<table><tr><th>Modelo</th><th>Tipo</th><th>Puntaje</th><th>Velocidad</th><th>VRAM pico</th><th>Configuración</th><th></th></tr>`+
   R.map(m=>`<tr><td><b>${esc(m.nombre)}</b> <span class="mut sm">${esc(m.de)}</span></td><td>${esc(TIPO[m.tipo]||m.tipo)}</td>
-   <td class="n"><b class="${m.puntaje==null?"mut":colorP(m.puntaje)}">${m.puntaje==null?(m.tipo==="efectos"?"🎧":"—"):Math.round(m.puntaje)+"%"}</b>${m.pendientes&&m.tipo!=="efectos"?` <span class="mut sm">(${m.pendientes} sin juez)</span>`:""}</td>
+   <td class="n"><b class="${m.puntaje==null?"mut":colorP(m.puntaje)}">${m.puntaje==null?(ESCUCHAR(m.tipo)?"🎧":"—"):Math.round(m.puntaje)+"%"}</b>${m.pendientes&&!ESCUCHAR(m.tipo)?` <span class="mut sm">(${m.pendientes} sin juez)</span>`:""}</td>
    <td class="n">${velGen(m)}</td>
    <td class="n">${m.vram_max!=null?m.vram_max+" MiB":"NA"}</td><td class="sm">${esc(m.config)}</td>
    <td><button onclick="genRepetir('${esc(m.id)}')" title="Volver a probar">↻</button></td></tr>`).join("")+`</table>
-   <div class="mut sm" style="margin-top:6px">Imagen y video: el juez de visión revisa si tiene lo que pidió el prompt (sin ver el prompt); al video además se le exige que se mueva. Voz a texto: 100% menos el porcentaje de palabras equivocadas. Texto a voz: Whisper escucha la voz generada y se cuenta cuántas palabras entendió. Efectos: para escuchar. El tiempo incluye cargar el modelo.</div>`
+   <div class="mut sm" style="margin-top:6px">Imagen y video: el juez de visión revisa si tiene lo que pidió el prompt (sin ver el prompt); al video además se le exige que se mueva. Voz a texto: 100% menos el porcentaje de palabras equivocadas. Texto a voz: Whisper escucha la voz generada y se cuenta cuántas palabras entendió. Música: cuánto de la letra entiende Whisper; los instrumentales y los efectos se escuchan. El tiempo incluye cargar el modelo.</div>`
   :'<span class="mut">Todavía no hay resultados.</span>';
  const I=R.filter(m=>m.tipo==="imagen"),P=d.prompts||{};
  $("gGal").innerHTML=I.length?I.map(m=>`<div><b>${esc(m.nombre)}</b> <span class="mut sm">${m.puntaje==null?"":Math.round(m.puntaje)+"% · "}${esc(m.config)}</span>
@@ -876,7 +878,7 @@ async function refrescarGen(){
   <div class="gal">${Object.entries(A).map(([k,a])=>`<div class="sm" style="width:240px"><b>${esc(k)}</b> <span class="mut">(${esc(a.idioma)})</span><br><audio controls preload="none" src="/api/gen/audio?id=${encodeURIComponent(k)}"></audio><div class="mut">«${esc(a.texto)}»</div></div>`).join("")}</div>`+
   (V.length?`<div class="tw"><table><tr><th>Modelo</th>${Object.keys(A).map(k=>`<th>${esc(k)}</th>`).join("")}<th>Velocidad</th></tr>`+
    V.map(m=>`<tr><td><b>${esc(m.nombre)}</b></td>${Object.keys(A).map(k=>{const x=m.pruebas[k];return x?`<td class="c" style="cursor:pointer" title="${esc(x.detalle)}" onclick="verTxt('${esc(m.id)}','${esc(k)}')"><span class="${x.p==null?"mut":colorP(x.p*100)}">${pctTxt(x.p)}</span></td>`:"<td class='mut'>·</td>"}).join("")}
-    <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div><div class="mut sm" style="margin-top:6px">Clic en una celda para ver la transcripción contra el texto real.</div>`:"")+tablaTTS(R)+tablaSFX(R,d.sfx||{});
+    <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div><div class="mut sm" style="margin-top:6px">Clic en una celda para ver la transcripción contra el texto real.</div>`:"")+tablaMusica(R,d.musica||{})+tablaTTS(R)+tablaSFX(R,d.sfx||{});
  $("gLog").textContent=d.log||"";
 }
 function wavGen(x,ancho){return x&&x.archivo?`<audio controls preload="none"${ancho?` style="width:${ancho}px"`:""} src="/api/gen/archivo?ruta=${encodeURIComponent(x.archivo)}"></audio>`:""}
@@ -886,6 +888,9 @@ function tablaTTS(R){const T=R.filter(m=>m.tipo==="texto-a-voz");if(!T.length)re
   <div class="tw"><table><tr><th>Modelo</th>${ks.map(k=>`<th>${esc(k)}</th>`).join("")}<th>Velocidad</th></tr>`+
   T.map(m=>`<tr><td><b>${esc(m.nombre)}</b><div class="mut sm">${esc(m.config)}</div></td>${ks.map(k=>{const x=m.pruebas[k];return x?`<td title="${esc(x.detalle)}"><span class="${x.p==null?"mut":colorP(x.p*100)}">${pctTxt(x.p)}</span><br>${wavGen(x,150)}</td>`:"<td class='mut'>·</td>"}).join("")}
    <td class="n">${m.rt_prom?m.rt_prom+"x":"?"}</td></tr>`).join("")+`</table></div>`}
+function tablaMusica(R,M){const T=R.filter(m=>m.tipo==="musica");if(!T.length)return "";
+ return `<h3 style="margin:16px 0 6px">Música</h3><div class="mut sm">La canción lleva letra en español: el porcentaje es cuánto de la letra entiende Whisper. Los instrumentales se escuchan.</div>`+
+  T.map(m=>`<div style="margin-top:8px"><b>${esc(m.nombre)}</b> <span class="mut sm">${esc(m.config)}</span><div class="gal">${Object.entries(m.pruebas).map(([k,x])=>`<div class="sm" style="width:300px"><b>${esc(k)}</b> ${x.p==null?"":`<span class="${colorP(x.p*100)}">${pctTxt(x.p)}</span>`}<br>${x.archivo?wavGen(x,280):`<span class="bad">${esc(x.detalle)}</span>`}<div class="mut">«${esc((M[k]||{}).texto||"")}» · ${Math.round(x.seg)}s</div>${x.archivo?`<div class="mut" title="${esc(x.detalle)}">${esc(x.detalle.slice(0,90))}</div>`:""}</div>`).join("")}</div></div>`).join("")}
 function tablaSFX(R,S){const T=R.filter(m=>m.tipo==="efectos");if(!T.length)return "";
  return `<h3 style="margin:16px 0 6px">Efectos de sonido</h3>`+T.map(m=>`<div><b>${esc(m.nombre)}</b> <span class="mut sm">${esc(m.config)}</span><div class="gal">${Object.entries(m.pruebas).map(([k,x])=>`<div class="sm" style="width:240px"><b>${esc(k)}</b><br>${x.archivo?wavGen(x):`<span class="bad">${esc(x.detalle)}</span>`}<div class="mut">«${esc(S[k]||"")}» · ${Math.round(x.seg)}s</div></div>`).join("")}</div></div>`).join("")}
 function genNota(){const c=(GEN&&GEN.catalogo||[]).find(x=>x.id===$("gSel").value);$("gNota").textContent=c?`${c.de} · ${c.nota} · VRAM mínima sugerida ${c.vram_min} GB`:""}

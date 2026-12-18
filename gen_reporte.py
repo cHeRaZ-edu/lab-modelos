@@ -13,8 +13,9 @@ sys.path.insert(0, AQUI)
 from gen_modelos import CATALOGO  # noqa: E402
 
 TIPO_TXT = {"imagen": "imagen", "video": "video", "voz-a-texto": "voz a texto", "texto-a-voz": "texto a voz",
-            "efectos": "efectos de sonido"}
-ORDEN = ["imagen", "video", "texto-a-voz", "voz-a-texto", "efectos"]
+            "efectos": "efectos de sonido", "musica": "música"}
+ORDEN = ["imagen", "video", "musica", "texto-a-voz", "voz-a-texto", "efectos"]
+SOLO_ESCUCHAR = ("efectos", "musica")
 
 
 def datos():
@@ -65,11 +66,13 @@ def resumen(equipo=""):
         return ""
     lin = [f"Generativos {equipo} ({time.strftime('%F %R')}). Imagen y video: puntaje = lo que el juez de visión "
            f"confirmó de cada prompt (video: también que se mueva). Voz a texto: 100 - % de palabras equivocadas. "
-           f"Texto a voz: 100 - % de palabras que Whisper no entendió. Efectos: para escuchar."]
+           f"Texto a voz: 100 - % de palabras que Whisper no entendió. Música: % de la letra que Whisper entiende "
+           f"(los instrumentales solo se escuchan). Efectos: para escuchar."]
     for m in ds:
         vel = velocidad(m)
-        pend = f" ({m['pendientes']} sin calificar)" if m["pendientes"] and m["tipo"] != "efectos" else ""
-        punt = ("para escuchar" if m["tipo"] == "efectos" else "—") if m["puntaje"] is None else f"{m['puntaje']:.0f}%"
+        pend = f" ({m['pendientes']} para escuchar)" if m["pendientes"] and m["tipo"] in SOLO_ESCUCHAR else \
+            (f" ({m['pendientes']} sin calificar)" if m["pendientes"] else "")
+        punt = ("para escuchar" if m["tipo"] in SOLO_ESCUCHAR else "—") if m["puntaje"] is None else f"{m['puntaje']:.0f}%"
         lin.append(f"- {m['nombre']} [{TIPO_TXT.get(m['tipo'], m['tipo'])}] | {punt}{pend} | {vel} | "
                    f"VRAM pico {m['vram_max'] or 'NA'} MiB | {m['config']}")
         fallas = [f"{k}: {v['detalle'][:80]}" for k, v in m["pruebas"].items()

@@ -2,11 +2,14 @@
 """Pruebas de modelos GENERATIVOS. Las corre generativos.sh.
 
   --modelo ID     genera con esa receta de gen_modelos.py y anota tiempos/VRAM en gen_resultados.csv
-                  · imagen: 4 prompts con contenido verificable, misma semilla, misma resolución
+                  · imagen: 9 prompts con contenido verificable, misma semilla, misma resolución
                   · video: un prompt; el juez revisa el cuadro de en medio y se mide si hay movimiento
                   · voz-a-texto: transcribe audios/*.wav y compara palabra por palabra (WER)
                   · texto-a-voz: dice textos en español y Whisper los transcribe de regreso (WER = qué tan claro)
                   · efectos: genera sonidos para escuchar (sin calificación automática)
+                  · musica: canción con letra en español (Whisper revisa cuánto de la letra se entiende) e
+                    instrumentales para escuchar
+  --completar     vuelve a encolar los modelos ya probados a los que les faltan pruebas nuevas (solo corren esas)
   --juzgar URL    califica las imágenes y videos pendientes preguntándole a un modelo de visión (API OpenAI)
 
 Variables: LAB, GEN_MODELS, SD_BIN, WHISPER_BIN, AUDIOCPP_BIN, GEN_RES, EQUIPO, ESTADO_GEN, GEN_TIEMPO_IMG
@@ -84,6 +87,48 @@ PROMPTS = {
                               _hay(d, "derecha", r"bici|bicycle|bike"), _hay(d, "color_derecha", r"verde|green")],
         "nombres": ["coche a la izquierda", "rojo", "bici a la derecha", "verde"],
     },
+    # --- dic 2026: más difíciles y más útiles para juegos ---
+    "pixel_dragon": {
+        "prompt": "pixel art sprite of a red dragon, retro 16-bit video game style, plain white background",
+        "pregunta": "Responde SOLO un JSON con: 'criatura' (qué criatura o animal hay), 'color' (color principal de "
+                    "la criatura), 'estilo' (estilo visual: foto, pintura, pixel art, 3D, caricatura u otro) y "
+                    "'fondo' (color del fondo).",
+        "revisar": lambda d: [_hay(d, "criatura", r"drag[oó]n|dragon|wyvern"), _hay(d, "color", r"roj|red"),
+                              _hay(d, "estilo", r"pixel|8.?bit|16.?bit|retro"), _hay(d, "fondo", r"blanc|white")],
+        "nombres": ["dragón", "rojo", "pixel art", "fondo blanco"],
+    },
+    "apilado": {
+        "prompt": "a red cube sitting on top of a blue sphere, on a gray floor, studio lighting, 3D render",
+        "pregunta": "Responde SOLO un JSON con: 'arriba' (forma del objeto que está encima), 'color_arriba', "
+                    "'abajo' (forma del objeto que está debajo) y 'color_abajo'.",
+        "revisar": lambda d: [_hay(d, "arriba", r"cub|dado|cube|box|caja"), _hay(d, "color_arriba", r"roj|red"),
+                              _hay(d, "abajo", r"esfer|bol|sphere|ball|pelota"), _hay(d, "color_abajo", r"azul|blue")],
+        "nombres": ["cubo arriba", "rojo", "esfera abajo", "azul"],
+    },
+    "globos": {
+        "prompt": "exactly five blue balloons floating in a clear sky, photo",
+        "pregunta": "Responde SOLO un JSON con: 'objeto' (qué objetos hay), 'cantidad' (cuántos, número entero) "
+                    "y 'color' (color de esos objetos).",
+        "revisar": lambda d: [_hay(d, "objeto", r"glob|balloon"), _num(d, "cantidad") == 5,
+                              _hay(d, "color", r"azul|blue")],
+        "nombres": ["globos", "son 5", "azules"],
+    },
+    "letrero_cafe": {
+        "prompt": 'the front of a small coffee shop at night with a neon sign that says "CAFE ABIERTO"',
+        "pregunta": "Lee el texto del letrero principal. Responde SOLO un JSON con 'texto' (exactamente como se "
+                    "ve, o '' si no hay) y 'lugar' (qué tipo de negocio o lugar es).",
+        "revisar": lambda d: ["CAFE" in _texto(d), "ABIERTO" in _texto(d), _texto(d) == "CAFEABIERTO",
+                              _hay(d, "lugar", r"caf|coffee|restaur|bar|tienda|shop")],
+        "nombres": ["dice CAFE", "dice ABIERTO", "nada más", "es un café"],
+    },
+    "icono_moneda": {
+        "prompt": "a single golden coin game icon, centered, flat design, plain white background",
+        "pregunta": "Responde SOLO un JSON con: 'objeto' (qué objeto hay), 'cantidad' (cuántos, número entero), "
+                    "'color' (color del objeto) y 'fondo' (color del fondo).",
+        "revisar": lambda d: [_hay(d, "objeto", r"moneda|coin|medalla|ficha"), _num(d, "cantidad") == 1,
+                              _hay(d, "color", r"dorad|oro|gold|amarill|yellow"), _hay(d, "fondo", r"blanc|white")],
+        "nombres": ["moneda", "solo 1", "dorada", "fondo blanco"],
+    },
 }
 
 # Video: el juez ve el cuadro de en medio (mismas preguntas neutras) y aparte se mide si hay movimiento.
@@ -107,6 +152,20 @@ SFX_PROMPTS = {
     "explosion": "a distant explosion with a long low rumble",
 }
 SFX_SEGUNDOS = 4
+
+# Música: "cancion_es" lleva letra (original, escrita para el lab) y Whisper intenta reconocerla;
+# los instrumentales no se califican solos (se escuchan), solo se revisa que no salga silencio.
+LETRA_ES = ("[verse]\nEn el cuarto del servidor la luz nunca se apaga\n"
+            "las máquinas cantan toda la madrugada\n"
+            "[chorus]\nPrende la tarjeta, que empiece la prueba\n"
+            "la noche es larga y la canción es nueva")
+MUSICA = {
+    "cancion_es": {"texto": "upbeat latin pop song, acoustic guitar, percussion, clear female vocals",
+                   "tags": "latin pop,acoustic guitar,percussion,female vocals,upbeat",
+                   "letra": LETRA_ES, "idioma": "es", "segundos": 30},
+    "chiptune": {"texto": "8-bit chiptune video game boss battle music, fast tempo, energetic", "segundos": 20},
+    "ambiente": {"texto": "calm fantasy forest ambient music, soft flute and harp, peaceful", "segundos": 20},
+}
 
 
 def _norm(x):
@@ -173,6 +232,65 @@ def binario(carpeta, *nombres):
 
 def ruta_local(repo, archivo):
     return os.path.join(GEN_MODELS, repo.replace("/", "__"), archivo)
+
+
+FALTANTES = os.path.join(AQUI, ".gen_faltantes")   # modelos que solo deben correr las pruebas nuevas
+
+
+def ya_probadas(mid):
+    """Pruebas que este modelo ya tiene en gen_resultados.csv (cualquier resultado)."""
+    if not os.path.exists(CSV):
+        return set()
+    with open(CSV, newline="") as f:
+        return {r["prueba"] for r in csv.DictReader(f) if r["modelo"] == mid}
+
+
+def solo_faltantes(mid):
+    return os.path.exists(FALTANTES) and mid in open(FALTANTES).read().split()
+
+
+def quitar_faltante(mid):
+    if os.path.exists(FALTANTES):
+        resto = [l for l in open(FALTANTES).read().split() if l != mid]
+        with open(FALTANTES, "w") as f:
+            f.write("\n".join(resto) + ("\n" if resto else ""))
+
+
+def pruebas_de(mid):
+    r = CATALOGO[mid]
+    return {"imagen": list(PROMPTS), "musica": r.get("pruebas", list(MUSICA)),
+            "video": list(VIDEO_PROMPTS), "efectos": list(SFX_PROMPTS)}.get(r["tipo"])
+
+
+def completar():
+    """Vuelve a encolar los modelos ya probados a los que les faltan pruebas nuevas (solo corren esas)."""
+    hechos_p, cola_p = os.path.join(AQUI, "hechos_gen.txt"), os.path.join(AQUI, "cola_gen.txt")
+    hechos = [l.strip() for l in open(hechos_p)] if os.path.exists(hechos_p) else []
+    cola = [l.split()[0] for l in open(cola_p) if l.strip() and not l.startswith("#")] if os.path.exists(cola_p) else []
+    otra_vez = []
+    for mid in dict.fromkeys(h for h in hechos if h in CATALOGO):
+        quiere = pruebas_de(mid)
+        if not quiere:
+            continue
+        falta = [p for p in quiere if p not in ya_probadas(mid)]
+        if falta and ya_probadas(mid):
+            otra_vez.append(mid)
+            print(f"  {mid}: le faltan {', '.join(falta)}")
+    if not otra_vez:
+        print("nada que completar")
+        return 0
+    with open(hechos_p, "w") as f:
+        resto = [h for h in hechos if h and h not in otra_vez]
+        f.write("\n".join(resto) + ("\n" if resto else ""))
+    with open(cola_p, "a") as f:
+        for mid in otra_vez:
+            if mid not in cola:
+                f.write(mid + "\n")
+    previos = open(FALTANTES).read().split() if os.path.exists(FALTANTES) else []
+    with open(FALTANTES, "w") as f:
+        f.write("\n".join(dict.fromkeys(previos + otra_vez)) + "\n")
+    print(f"{len(otra_vez)} modelo(s) a la cola; solo correrán las pruebas que les faltan")
+    return 0
 
 
 def audiocpp():
@@ -355,11 +473,14 @@ def correr_imagen(mid, r):
     if not prep:
         return 2
     sd, args, a, config = prep
+    saltar = ya_probadas(mid) if solo_faltantes(mid) else set()
     carpeta = os.path.join(SALIDAS, mid)
     os.makedirs(carpeta, exist_ok=True)
     f, w = abrir_csv()
     try:
         for i, (pid, p) in enumerate(PROMPTS.items(), 1):
+            if pid in saltar:
+                continue
             estado(f"{i}/{len(PROMPTS)} imagen:{pid}")
             salida = os.path.join(carpeta, f"{pid}.png")
             if os.path.exists(salida):
@@ -388,6 +509,7 @@ def correr_imagen(mid, r):
             print(f"  {pid:10s} {seg:7.1f}s  VRAM {vram.pico}  {'ok' if os.path.exists(salida) else 'FALLÓ'}")
     finally:
         f.close()
+    quitar_faltante(mid)
     return 0
 
 
@@ -655,7 +777,7 @@ def correr_efectos(mid, r):
             if os.path.exists(wav):
                 os.remove(wav)
             log = os.path.join(carpeta, f"{pid}.log")
-            cmd = [cli, "--task", "sfx", "--family", r["familia"], "--model", modelo, "--backend", "cuda",
+            cmd = [cli, "--task", "gen", "--family", r["familia"], "--model", modelo, "--backend", "cuda",
                    "--text", prompt, "--duration-seconds", str(SFX_SEGUNDOS), "--seed", "42", "--out", wav,
                    "--threads", HILOS]
             t0 = time.time()
@@ -677,6 +799,131 @@ def correr_efectos(mid, r):
             print(f"  {pid:10s} {seg:6.1f}s  {'ok' if os.path.exists(wav) else 'FALLÓ'}")
     finally:
         f.close()
+    return 0
+
+
+def nivel_audio(ruta):
+    """Volumen RMS (0-1) de un .wav PCM16 o float32, leyendo una muestra salteada. Casi 0 = silencio."""
+    import struct
+    try:
+        with open(ruta, "rb") as f:
+            if f.read(4) != b"RIFF":
+                return None
+            f.read(8)
+            fmt_tag, bits = 1, 16
+            while True:
+                h = f.read(8)
+                if len(h) < 8:
+                    return None
+                cid, tam = h[:4], struct.unpack("<I", h[4:])[0]
+                if cid == b"fmt ":
+                    fmt = f.read(tam)
+                    fmt_tag, bits = struct.unpack("<H", fmt[:2])[0], struct.unpack("<H", fmt[14:16])[0]
+                    continue
+                if cid == b"data":
+                    datos = f.read(min(tam, 8_000_000))
+                    break
+                f.seek(tam + (tam & 1), 1)
+        if fmt_tag == 3 and bits == 32:
+            n = len(datos) // 4
+            muestras = struct.unpack(f"<{n}f", datos[:n * 4])
+        elif bits == 16:
+            n = len(datos) // 2
+            muestras = [x / 32768 for x in struct.unpack(f"<{n}h", datos[:n * 2])]
+        else:
+            return None
+        paso = max(1, len(muestras) // 50000)
+        sel = muestras[::paso]
+        return (sum(x * x for x in sel) / len(sel)) ** 0.5 if sel else 0.0
+    except Exception:
+        return None
+
+
+def palabras_reconocidas(letra, oido):
+    """Qué fracción de las palabras de la letra (sin [etiquetas], de 3+ letras) aparece en lo que oyó Whisper."""
+    limpia = re.sub(r"\[[^\]]*\]", " ", letra)
+    quiere = {w for w in re.findall(r"[a-z]+", _norm(limpia)) if len(w) >= 3}
+    oyo = set(re.findall(r"[a-z]+", _norm(oido)))
+    return (len(quiere & oyo) / len(quiere)) if quiere else 0.0
+
+
+def args_musica(r, p):
+    """Parámetros de audio.cpp según la familia (cada una nombra distinto la letra y el estilo)."""
+    fam, seg = r["familia"], str(p["segundos"])
+    if fam == "ace_step":
+        a = ["--text", p["texto"], "--lyrics", p.get("letra") or "[Instrumental]", "--duration-seconds", seg,
+             "--seed", "42", "--session-option", "mem_saver=true"]
+        return a + (["--language", p["idioma"]] if p.get("idioma") else [])
+    if fam == "heartmula":
+        return ["--lyrics", p.get("letra") or "[instrumental]", "--request-option", f"tags={p.get('tags', p['texto'])}",
+                "--duration-seconds", seg, "--seed", "42", "--session-option", "mem_saver=true"]
+    return ["--text", p["texto"], "--duration-seconds", seg, "--seed", "42"]
+
+
+def correr_musica(mid, r):
+    cli = audiocpp()
+    if not cli:
+        print("no encuentro audiocpp_cli (corre compilar_generativos.sh)")
+        return 2
+    repo, archivo, _ = r["archivos"][0]
+    modelo = ruta_local(repo, archivo)
+    if not os.path.exists(modelo):
+        print(f"falta {modelo}")
+        return 2
+    carpeta = os.path.join(SALIDAS, mid)
+    os.makedirs(carpeta, exist_ok=True)
+    pruebas = [k for k in r.get("pruebas", MUSICA) if k in MUSICA]
+    saltar = ya_probadas(mid) if solo_faltantes(mid) else set()
+    config = f"audio.cpp {r['familia']} semilla 42"
+    hechos = []
+    for i, pid in enumerate(pruebas, 1):                                  # 1) generar (se mide solo esto)
+        if pid in saltar:
+            continue
+        p = MUSICA[pid]
+        estado(f"{i}/{len(pruebas)} música:{pid}")
+        wav = os.path.join(carpeta, f"{pid}.wav")
+        if os.path.exists(wav):
+            os.remove(wav)
+        log = os.path.join(carpeta, f"{pid}.log")
+        cmd = [cli, "--task", "gen", "--family", r["familia"], "--model", modelo, "--backend", "cuda",
+               "--out", wav, "--threads", HILOS] + args_musica(r, p)
+        t0 = time.time()
+        with VramPico() as vram, open(log, "w") as lf:
+            try:
+                rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=2400).returncode
+            except subprocess.TimeoutExpired:
+                rc = "tiempo"
+        hechos.append((pid, p, wav, rc, time.time() - t0, vram.pico, log))
+        print(f"  {pid:12s} {time.time() - t0:7.1f}s  {'ok' if os.path.exists(wav) else 'FALLÓ'}")
+    wh, juez = whisper_juez()                                             # 2) revisar
+    f, w = abrir_csv()
+    try:
+        for pid, p, wav, rc, seg, vram, log in hechos:
+            if rc != 0 or not os.path.exists(wav) or duracion_audio(wav) <= 0:
+                anotar(w, mid, "musica", config, pid, 0.0, seg, vram,
+                       f"no generó: {error_de_log(open(log, errors='ignore').read(), rc)[:90]}")
+                continue
+            dur, rms = duracion_audio(wav), nivel_audio(wav)
+            rel = os.path.relpath(wav, SALIDAS)
+            base = f"{dur:.0f}s de audio (pidió {p['segundos']}) · {dur / seg if seg else 0:.2f}x tiempo real"
+            if rms is not None and rms < 0.003:
+                anotar(w, mid, "musica", config, pid, 0.0, seg, vram, f"salió silencio · {base}", rel)
+            elif p.get("letra") and juez:
+                estado(f"juez de letra: {pid}")
+                o = subprocess.run([wh, "-m", juez[1], "-f", a_16k(wav), "-l", p["idioma"], "-nt", "-np", "-t", HILOS],
+                                   capture_output=True, text=True, timeout=900)
+                oido = o.stdout.strip()
+                fr = palabras_reconocidas(p["letra"], oido)
+                with open(os.path.join(carpeta, f"{pid}.txt"), "w") as tf:
+                    tf.write(f"LETRA:\n{p['letra']}\n\nWHISPER OYÓ:\n{oido}\n")
+                anotar(w, mid, "musica", config, pid, fr, seg, vram,
+                       f"letra: {fr * 100:.0f}% de las palabras se entienden · {base} · «{oido[:50]}»", rel)
+            else:
+                anotar(w, mid, "musica", config, pid, None, seg, vram, f"para escuchar · {base}", rel)
+            f.flush()
+    finally:
+        f.close()
+    quitar_faltante(mid)
     return 0
 
 
@@ -754,8 +1001,10 @@ def main():
             return 2
         print(f"== {a[1]} ({r['tipo']}) en {EQUIPO} ==")
         correr = {"imagen": correr_imagen, "video": correr_video, "voz-a-texto": correr_stt,
-                  "texto-a-voz": correr_tts, "efectos": correr_efectos}.get(r["tipo"])
+                  "texto-a-voz": correr_tts, "efectos": correr_efectos, "musica": correr_musica}.get(r["tipo"])
         return correr(a[1], r) if correr else 2
+    if a[:1] == ["--completar"]:
+        return completar()
     if a[:1] == ["--revisar-planas"]:
         return revisar_planas()
     if a[:1] == ["--juzgar"] and len(a) > 1:
